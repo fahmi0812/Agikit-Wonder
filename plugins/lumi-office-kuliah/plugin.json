@@ -1,0 +1,18 @@
+{
+  "name": "lumi-office-kuliah",
+  "displayName": "Lumitome Office, Kuliah & Draw.io",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Plugin Antigravity untuk otomatisasi dokumen kantor, penulisan akademik/kuliah, humanisasi teks ID & EN, serta perancangan diagram profesional Draw.io.",
+  "suggestedPrompts": [
+    "Humanisasi teks laporan ini agar lebih natural dan luwes dalam Bahasa Indonesia",
+    "Bantu buatkan draf bab metodologi penelitian skripsi dengan format akademik standar",
+    "Buatkan dokumen laporan praktikum lengkap dan profesional",
+    "Rancang diagram arsitektur sistem berbasis XML draw.io yang bersih dan valid",
+    "Generate slide presentasi materi kuliah untuk topik machine learning"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}

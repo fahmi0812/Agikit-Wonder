@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "lumitome-codemem": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "{{HOME}}/.gemini/config/plugins/lumitome/scripts/codemem_shim.py",
+        "{{HOME}}/.gemini/antigravity/plugin_data/lumitome/bin/codebase-memory-mcp"
+      ]
+    }
+  }
+}

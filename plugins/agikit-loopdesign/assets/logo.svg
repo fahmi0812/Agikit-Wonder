@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="100%" height="100%">
+  <defs>
+    <linearGradient id="cyanEmerald" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F0FF" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#FBBF24" />
+    </linearGradient>
+  </defs>
+  <!-- Background transparent -->
+  <!-- Outer Loop Hexagon / Circuit Loop -->
+  <path d="M64 16 L108 40 L108 88 L64 112 L20 88 L20 40 Z" fill="none" stroke="url(#cyanEmerald)" stroke-width="6" stroke-linejoin="round" opacity="0.9"/>
+  <!-- Inner Dynamic Loop / Design Critic Nodes -->
+  <circle cx="64" cy="36" r="8" fill="url(#gold)" />
+  <circle cx="92" cy="80" r="8" fill="url(#cyanEmerald)" />
+  <circle cx="36" cy="80" r="8" fill="url(#cyanEmerald)" />
+  <!-- Connecting Loop Paths -->
+  <path d="M36 80 L64 36 L92 80 Z" fill="none" stroke="url(#gold)" stroke-width="4" stroke-linejoin="round" />
+  <path d="M36 80 L92 80" fill="none" stroke="url(#cyanEmerald)" stroke-width="3" stroke-dasharray="4 4" />
+</svg>

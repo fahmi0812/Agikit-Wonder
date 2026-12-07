@@ -1,0 +1,16 @@
+{
+  "name": "lumitome",
+  "displayName": "Lumitome Agentic Modes",
+  "version": "1.0.0",
+  "description": "Delegasi 4 peran ala Lumitome (Thinking, Search, Builder, Reviewer) dengan 5 preset mode (Low, Normal, Medium, High, Ultra), penegakan hook, protokol BLOCKED, dan Done-Gate.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/lumitome-normal",
+    "/lumitome-high",
+    "/lumitome-ultra"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}

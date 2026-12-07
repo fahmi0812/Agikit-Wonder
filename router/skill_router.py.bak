@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""
+Portable Skill Router (skill_router.py)
+Scans plugins/*/skills/*/SKILL.md, parses frontmatter, applies Layer-0 domain/keyword boost + BM25 ranking.
+"""
+
+import os
+import sys
+import re
+import math
+import argparse
+from pathlib import Path
+from collections import Counter, defaultdict
+
+DOMAIN_ALIASES = {
+    "lumi-motion-3d": ["blender", "3d", "rigging", "remotion", "gsap", "video", "ffmpeg", "animation", "motion", "render", "3dviz", "scrollcraft"],
+    "lumi-gamedev-godot": ["godot", "gdscript", "game", "csharp", "nav", "shader", "xr", "physics", "gamedev"],
+    "lumi-cad-sipil": ["cad", "dxf", "step", "sipil", "solidcraft", "dfm", "building", "parametric"],
+    "lumi-fullstack-rust": ["rust", "owasp", "security", "archify", "diagram", "stack", "fast", "blast"],
+    "agikit-loopdesign": ["design", "ui", "css", "taste", "astryx", "ibelick", "loopdesign", "tailwind", "impeccable"],
+    "lumi-office-kuliah": ["humanizer", "skripsi", "makalah", "docx", "pdf", "pptx", "drawio", "thesis", "laporan", "course"],
+    "lumi-stealth-browser": ["browser", "stealth", "cloak", "cookie", "crawl"],
+    "lumitome": ["lumitome", "orchestrator", "workflow", "review"],
+    "chrome-devtools-plugin": ["devtools", "debug", "lcp", "performance", "a11y", "memory"],
+    "modern-web-guidance-plugin": ["web", "html", "accessibility", "modern"],
+    "lumi-fullstack-rust": ["rust", "stack", "architecture"],
+}
+
+def parse_frontmatter(content):
+    if not content.startswith("---"):
+        return {}, content
+    parts = content.split("---", 2)
+    if len(parts) < 3:
+        return {}, content
+    fm_raw = parts[1]
+    body = parts[2]
+    meta = {}
+    for line in fm_raw.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            meta[k.strip().lower()] = v.strip().strip('"\'')
+    return meta, body
+
+def tokenize(text):
+    return re.findall(r'\b[a-zA-Z0-9_-]{2,}\b', text.lower())
+
+class SkillRouter:
+    def __init__(self, skills_dir=None):
+        if skills_dir:
+            self.skills_dir = Path(skills_dir)
+        else:
+            default_plugins = Path(__file__).resolve().parent.parent / "plugins"
+            if default_plugins.is_dir():
+                self.skills_dir = default_plugins
+            else:
+                self.skills_dir = Path(__file__).resolve().parent
+        self.skills = []
+        self._load_skills()
+
+    def _load_skills(self):
+        if not self.skills_dir.exists():
+            return
+        # Scan plugins/*/skills/*/SKILL.md or directly passed skills dir
+        pattern = "**/skills/*/SKILL.md" if "plugins" in str(self.skills_dir) or self.skills_dir.name == "plugins" else "**/SKILL.md"
+        raw_skills = []
+        for path in self.skills_dir.glob(pattern):
+            try:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+                meta, body = parse_frontmatter(content)
+                name = meta.get("name") or path.parent.name
+                desc = meta.get("description") or ""
+                # Infer domain from parent directories
+                parts = path.parts
+                domain = "general"
+                for i, p in enumerate(parts):
+                    if p == "plugins" and i + 1 < len(parts):
+                        domain = parts[i + 1]
+                        break
+                    elif p == "skills" and i > 0:
+                        domain = parts[i - 1]
+                        break
+                
+                # If domain is general (flat export), infer from DOMAIN_ALIASES
+                if domain == "general":
+                    name_desc_tokens = set(tokenize(name + " " + desc))
+                    for dom, aliases in DOMAIN_ALIASES.items():
+                        if any(alias in name_desc_tokens for alias in aliases):
+                            domain = dom
+                            break
+
+                try:
+                    rel_path = str(path.resolve().relative_to(Path.cwd().resolve()))
+                except Exception:
+                    rel_path = str(path)
+                
+                raw_skills.append({
+                    "name": name,
+                    "description": desc,
+                    "domain": domain,
+                    "path": rel_path,
+                    "tokens": tokenize(name + " " + desc + " " + domain),
+                    "_depth": len(path.parts)
+                })
+            except Exception as e:
+                pass
+
+        # Deduplicate skills by name, keeping shortest path / depth
+        seen_names = {}
+        for s in sorted(raw_skills, key=lambda x: x["_depth"]):
+            name = s["name"]
+            if name not in seen_names:
+                seen_names[name] = s
+        
+        self.skills = list(seen_names.values())
+
+        # Compute BM25 statistics
+        self.doc_count = len(self.skills)
+        if self.doc_count > 0:
+            self.avg_dl = sum(len(s["tokens"]) for s in self.skills) / self.doc_count
+        else:
+            self.avg_dl = 1.0
+
+        self.df = Counter()
+        for s in self.skills:
+            for term in set(s["tokens"]):
+                self.df[term] += 1
+
+    def search(self, query, top=5):
+        q_tokens = tokenize(query)
+        if not q_tokens or not self.skills:
+            return self.skills[:top]
+
+        scores = defaultdict(float)
+        k1 = 1.2
+        b = 0.75
+
+        # Check domain boost keywords
+        boosted_domains = set()
+        for qt in q_tokens:
+            for dom, aliases in DOMAIN_ALIASES.items():
+                if qt in aliases or qt == dom:
+                    boosted_domains.add(dom)
+
+        for idx, s in enumerate(self.skills):
+            score = 0.0
+            dl = len(s["tokens"])
+            s_tokens_counter = Counter(s["tokens"])
+
+            # Layer-0 Domain boost
+            if s["domain"] in boosted_domains:
+                score += 15.0
+
+            # Exact name or name part boost
+            s_name_lower = s["name"].lower()
+            s_name_parts = s_name_lower.split("-")
+            for qt in q_tokens:
+                if qt == s_name_lower or qt in s_name_parts:
+                    score += 10.0
+                    break
+
+            # BM25 over name (6x), domain (3x), description (1x)
+            name_tokens = tokenize(s["name"])
+            domain_tokens = tokenize(s["domain"])
+            desc_tokens = tokenize(s["description"])
+
+            for qt in q_tokens:
+                if self.df[qt] == 0:
+                    continue
+                idf = math.log((self.doc_count - self.df[qt] + 0.5) / (self.df[qt] + 0.5) + 1.0)
+                
+                tf_name = name_tokens.count(qt) * 6.0
+                tf_domain = domain_tokens.count(qt) * 3.0
+                tf_desc = desc_tokens.count(qt) * 1.0
+                tf = tf_name + tf_domain + tf_desc
+
+                if tf > 0:
+                    num = tf * (k1 + 1.0)
+                    den = tf + k1 * (1.0 - b + b * (dl / self.avg_dl))
+                    score += idf * (num / den)
+
+            scores[idx] = score
+
+        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        results = []
+        for idx, sc in ranked[:top]:
+            if sc > 0 or len(results) < top:
+                item = dict(self.skills[idx])
+                item["score"] = round(sc, 4)
+                results.append(item)
+        return results
+
+    def generate_catalog(self):
+        catalog = ["# Portable Skill Catalog\n", "Generated by `skill_router.py --gen-catalog`\n", "| Plugin / Domain | Skill Name | Description | Path |", "|---|---|---|---|"]
+        for s in sorted(self.skills, key=lambda x: (x["domain"], x["name"])):
+            catalog.append(f"| `{s['domain']}` | **{s['name']}** | {s['description'][:100]} | `{s['path']}` |")
+        return "\n".join(catalog)
+
+def main():
+    parser = argparse.ArgumentParser(description="Portable Skill Router")
+    parser.add_argument("query", nargs="?", help="Task summary or query")
+    parser.add_argument("--top", type=int, default=5, help="Top N results")
+    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    parser.add_argument("--skills-dir", help="Custom skills directory")
+    parser.add_argument("--gen-catalog", action="store_true", help="Generate catalog markdown")
+    parser.add_argument("--self-test", action="store_true", help="Run self-test queries")
+    args = parser.parse_args()
+
+    router = SkillRouter(args.skills_dir)
+
+    if args.gen_catalog:
+        cat = router.generate_catalog()
+        print(cat)
+        return
+
+    if args.self_test:
+        res1 = router.search("bikin scene blender 3d dan render remotion", top=5)
+        res2 = router.search("buat game godot 2d", top=5)
+        if res1 and res2:
+            print("SKILL_ROUTER_OK")
+            sys.exit(0)
+        else:
+            print("SKILL_ROUTER_FAIL: empty results", file=sys.stderr)
+            sys.exit(1)
+
+    if not args.query and not args.gen_catalog:
+        parser.print_help()
+        sys.exit(1)
+
+    results = router.search(args.query, top=args.top)
+
+    if args.format == "json":
+        import json
+        print(json.dumps(results, indent=2))
+    else:
+        print(f"=== Routing Results for: '{args.query}' ===")
+        for i, r in enumerate(results, 1):
+            print(f"{i}. [{r['domain']}] {r['name']} (score: {r['score']})")
+            print(f"   Desc: {r['description']}")
+            print(f"   Path: {r['path']}\n")
+
+if __name__ == "__main__":
+    main()

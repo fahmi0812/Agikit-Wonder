@@ -1,0 +1,16 @@
+{
+  "name": "agikit-loopdesign",
+  "displayName": "AGIKIT Loopdesign",
+  "version": "0.2.0",
+  "description": "Visual UI and Three.js review loop with taste-skill, meta-astryx, ibelick-ui-skills, impeccable, emil-design-eng, deterministic gates, and anti-AI-slop component workflows.",
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Build and visually refine a landing page section with loopdesign until all scores reach 8+",
+    "Create a DESIGN.md visual contract from real UI components before coding",
+    "Review my Three.js 3D scene side-by-side against a reference camera angle"
+  ]
+}

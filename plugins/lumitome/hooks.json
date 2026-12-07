@@ -1,0 +1,49 @@
+{
+  "lumitome-enforcer": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

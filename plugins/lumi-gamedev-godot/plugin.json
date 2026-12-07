@@ -1,0 +1,16 @@
+{
+  "name": "lumi-gamedev-godot",
+  "displayName": "Lumitome GameDev Godot",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Koleksi skill komprehensif untuk pengembangan game dengan Godot 4.7 (GDScript, C#, Shaders, Physics, AI, XR, dan UI).",
+  "suggestedPrompts": [
+    "Bagaimana cara membuat controller 3D yang mulus di Godot 4.7?",
+    "Tuliskan script GDScript untuk sistem inventori berbasis komponen.",
+    "Bagaimana optimasi performa rendering 3D dan shader di Godot?"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}

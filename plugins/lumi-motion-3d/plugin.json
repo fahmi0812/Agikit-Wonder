@@ -1,0 +1,17 @@
+{
+  "name": "lumi-motion-3d",
+  "displayName": "Lumitome Motion, Video & 3D",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Professional 3D modeling, Blender integration, Remotion video production, GSAP motion, and media processing workflows.",
+  "suggestedPrompts": [
+    "Rig and animate a 3D character using Blender MCP",
+    "Create a programmatic video scene in Remotion",
+    "Build a scroll-driven GSAP animation timeline",
+    "Process and transcode video assets with FFmpeg"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}

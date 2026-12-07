@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "lumi-rust-blender": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "{{HOME}}/.gemini/config/plugins/lumi-motion-3d/scripts/blender_mcp_shim.py"
+      ]
+    }
+  }
+}

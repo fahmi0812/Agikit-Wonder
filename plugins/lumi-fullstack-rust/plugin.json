@@ -1,0 +1,17 @@
+{
+  "name": "lumi-fullstack-rust",
+  "displayName": "Lumitome Fullstack & Rust",
+  "version": "1.0.0",
+  "description": "Fullstack architecture, code analysis, and high-performance Rust porting (fast-anything & rust-anything) for Antigravity & Lumitome.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Arsitektur ulang codebase ini menggunakan skill improve-codebase-architecture",
+    "Analisis dampak perubahan atau blast radius dari modul ini",
+    "Porting fungsi lambat ke Rust menggunakan fast-anything",
+    "Migrasi aplikasi ke pure Rust app dengan rust-anything"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}

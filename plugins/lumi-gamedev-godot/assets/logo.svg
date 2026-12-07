@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="100%" height="100%">
+  <defs>
+    <linearGradient id="godotGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#478cbf"/>
+      <stop offset="100%" stop-color="#215d88"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffcc00"/>
+      <stop offset="100%" stop-color="#ff9900"/>
+    </linearGradient>
+  </defs>
+  <!-- Background Shield / Icon Shape -->
+  <path d="M64 12 L112 32 V72 C112 98 88 114 64 120 C40 114 16 98 16 72 V32 Z" fill="url(#godotGrad)" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Inner Robot / Controller Motif -->
+  <circle cx="64" cy="52" r="18" fill="url(#accentGrad)"/>
+  <rect x="52" y="76" width="24" height="20" rx="6" fill="#ffffff"/>
+  <circle cx="56" cy="48" r="3" fill="#215d88"/>
+  <circle cx="72" cy="48" r="3" fill="#215d88"/>
+  <path d="M58 58 Q64 64 70 58" stroke="#215d88" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+</svg>

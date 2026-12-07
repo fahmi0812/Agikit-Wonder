@@ -1,0 +1,20 @@
+{
+  "name": "lumi-stealth-browser",
+  "displayName": "Lumitome Stealth Browser",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Plugin global Antigravity untuk otomatisasi web privat dan anti-deteksi bot berbasis CloakBrowser (CloakHQ/CloakBrowser), lengkap dengan shim MCP aman dan skill stealth-browser.",
+  "suggestedPrompts": [
+    "Buka sesi stealth browser untuk riset web yang terlindungi dari deteksi bot",
+    "Bandingkan penggunaan cloakbrowser dan chrome-devtools",
+    "Periksa status shim MCP cloakbrowser"
+  ],
+  "mcpConfig": "mcp_config.json",
+  "skills": [
+    "skills/stealth-browser"
+  ],
+  "author": {
+    "name": "fahmi0812",
+    "url": "https://github.com/fahmi0812"
+  }
+}
