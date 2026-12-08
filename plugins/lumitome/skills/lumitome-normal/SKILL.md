@@ -1,4 +1,4 @@
----
+﻿---
 name: lumitome-normal
 description: >-
   Aktifkan mode Lumitome Normal (Thinking: Gemini 4 Neon, Search: Gemini 4 Hydrogen,
@@ -10,7 +10,7 @@ description: >-
 Jalankan perintah berikut untuk mengaktifkan dan memverifikasi mode **Lumitome Normal**:
 
 ```bash
-/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py normal
+python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py normal
 ```
 
 ## Ketentuan Mode Lumitome Normal

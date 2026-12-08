@@ -20,7 +20,9 @@ Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 pl
 Salin prompt di bawah ini ke chat Antigravity Anda:
 
 ```markdown
-Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `./install.sh --target antigravity`, lalu verifikasi seluruh 8 plugin via `GetAllPlugins` dan `python3 router/skill_router.py --self-test`. Tampilkan kartu Marketplace resmi Google untuk plugin Lumitome dan Motion 3D.
+Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `python3 scripts/install.py --target antigravity` (atau `python scripts/install.py --target antigravity` di Windows), lalu verifikasi seluruh 8 plugin & 3 server MCP (`lumitome-codemem`, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins` serta `python3 router/skill_router.py --self-test` (atau `python router/skill_router.py --self-test`). Tampilkan kartu Marketplace resmi Google untuk memasang:
+- Modern Web Guidance (`antigravity-plugins-official/plugin/modern-web-guidance-plugin`)
+- Elephant-Goldfish Model (EGM) (`antigravity-plugins-official/plugin/egm`)
 ```
 
 ---
@@ -30,20 +32,28 @@ Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direkto
 Salin prompt di bawah ini ke AI harness Anda:
 
 ```markdown
-Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `./install.sh --target claude` (sesuaikan target dengan harness yang sedang digunakan seperti `cursor`, `codex`, `opencode`, atau `generic`), tautkan panduan `AGENTS-UNIVERSAL.md`, dan gunakan `python3 router/skill_router.py "<ringkasan tugas>" --top 5` agar hanya memuat maksimal 5 skill relevan per tugas untuk efisiensi konteks.
+Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `./install.sh --target claude` atau `python scripts/install.py --target claude` (sesuaikan target dengan harness yang sedang digunakan seperti `cursor`, `codex`, `opencode`, atau `generic`), tautkan panduan `AGENTS-UNIVERSAL.md`, dan gunakan `python router/skill_router.py "<ringkasan tugas>" --top 5` agar hanya memuat maksimal 5 skill relevan per tugas untuk efisiensi konteks.
 ```
 
 ---
 
-## 3. Install Manual via Terminal
+## 3. Install Manual via Terminal (Lintas-Platform Windows, Linux, & macOS)
 
 Jalankan perintah berikut di terminal Anda:
 
-```bash
-git clone https://github.com/fahmi0812/Agikit-Wonder.git
-cd Agikit-Wonder
-./install.sh --target antigravity   # Atau pilih: claude, cursor, codex, opencode, generic
-```
+- **Linux / macOS:**
+  ```bash
+  git clone https://github.com/fahmi0812/Agikit-Wonder.git
+  cd Agikit-Wonder
+  ./install.sh --target antigravity   # Atau pilih: claude, cursor, codex, opencode, generic
+  ```
+
+- **Windows PowerShell:**
+  ```powershell
+  git clone https://github.com/fahmi0812/Agikit-Wonder.git
+  cd Agikit-Wonder
+  .\install.ps1 --target antigravity   # Atau: python scripts/install.py --target antigravity
+  ```
 
 ---
 

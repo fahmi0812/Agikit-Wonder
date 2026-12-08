@@ -1,4 +1,4 @@
----
+﻿---
 name: lumitome-medium
 description: >-
   Aktifkan mode Lumitome Medium (Thinking: Gemini 4 Neon rigor tinggi, Search: Gemini 4 Hydrogen,
@@ -10,7 +10,7 @@ description: >-
 Jalankan perintah berikut untuk mengaktifkan dan memverifikasi mode **Lumitome Medium**:
 
 ```bash
-/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py medium
+python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py medium
 ```
 
 ## Ketentuan Mode Lumitome Medium
