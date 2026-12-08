@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -12,8 +13,15 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from l3_map import generate_structural_map, workspace_hash  # noqa: E402
-from lumi_ctl import MODES, get_state_path, load_state, resolve_role_model, save_state  # noqa: E402
+from lumi_ctl import (
+    MODES,
+    get_state_path,
+    load_state,
+    load_witness,
+    resolve_role_model,
+    save_state,
+    save_witness,
+)  # noqa: E402
 
 LUMITOME_ROLES = ("lumi-thinking", "lumi-search", "lumi-builder", "lumi-reviewer", "agikit-design-critic")
 
@@ -87,32 +95,7 @@ def resolve_workspace(payload: dict) -> str:
     return ""
 
 
-def get_witness_path(workspace: str) -> Path:
-    plugin_data = get_state_path().parent
-    return plugin_data / "witness" / f"{workspace_hash(workspace)}.json"
 
-
-def load_witness(workspace: str) -> dict | None:
-    if not workspace:
-        return None
-    p = get_witness_path(workspace)
-    if not p.is_file():
-        return None
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-
-
-def save_witness(workspace: str, data: dict) -> None:
-    if not workspace:
-        return
-    p = get_witness_path(workspace)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
 
 
 def classify_session(payload: dict) -> str:
@@ -239,6 +222,7 @@ def handle_session_start(payload: dict, state: dict, session: str) -> dict:
     if not ws or ws == home or ws == "/":
         return {}
     try:
+        from l3_map import generate_structural_map
         plugin_data = get_state_path().parent
         l3_text = generate_structural_map(ws, plugin_data, max_lines=100)
         return {
@@ -314,8 +298,10 @@ def is_readonly_shell_command(cmd: str) -> bool:
     s = (cmd or "").strip()
     if not s:
         return True
-    if "lumi_ctl.py" in s or "LanguageServerService/GetAllPlugins" in s:
-        return True
+    if any(c in s for c in ("\n", "\r")):
+        return False
+    if re.search(r"\$\(|\`|<\(|>\(", s):
+        return False
     if re.search(r"\b(sed|perl)\s+-[a-zA-Z]*i", s) or re.search(r"\btee\b", s):
         return False
     stripped = re.sub(r"[0-9]*>&[0-9]+", "", s)
@@ -330,17 +316,60 @@ def is_readonly_shell_command(cmd: str) -> bool:
             continue
         while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", seg):
             seg = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", "", seg, count=1)
-        tokens = seg.split()
+        try:
+            tokens = shlex.split(seg, posix=True)
+        except Exception:
+            tokens = seg.split()
         if not tokens:
             continue
-        verb = os.path.basename(tokens[0]).lower()
-        if verb == "git":
+
+        verb_raw = tokens[0].replace("\\", "/")
+        verb = os.path.basename(verb_raw).lower()
+        verb_base = verb[:-4] if verb.endswith(".exe") else verb
+
+        if verb_base in ("python", "python3", "py"):
+            if len(tokens) >= 2 and not tokens[1].startswith("-"):
+                script_base = os.path.basename(tokens[1].replace("\\", "/")).lower()
+                if script_base == "lumi_ctl.py":
+                    if len(tokens) == 2 or tokens[2].lower() in ("status", "review-packet", "digest"):
+                        continue
+            return False
+
+        if verb_base == "git":
+            forbidden_git = False
+            i = 1
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "-c" and tok != "-C":
+                    forbidden_git = True
+                    break
+                if tok.startswith("-c") and not tok.startswith("-C"):
+                    forbidden_git = True
+                    break
+                if tok.startswith("--config-env") or tok.startswith("--output") or tok.startswith("--exec-path"):
+                    forbidden_git = True
+                    break
+                i += 1
+            if forbidden_git:
+                return False
+
             idx = 1
             while idx < len(tokens) and tokens[idx].startswith("-"):
                 idx += 2 if tokens[idx] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-            if idx >= len(tokens) or tokens[idx] not in READONLY_GIT_SUBS:
+            if idx >= len(tokens) or tokens[idx].lower() not in READONLY_GIT_SUBS:
                 return False
-        elif verb not in READONLY_CMD_VERBS:
+            continue
+
+        if verb_base == "find":
+            forbidden_find = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
+            if any(f in tokens for f in forbidden_find):
+                return False
+
+        if verb_base == "awk":
+            if re.search(r"\bsystem\s*\(|\bgetline\b", seg, re.IGNORECASE):
+                return False
+
+        if verb_base not in READONLY_CMD_VERBS:
             return False
     return True
 
@@ -482,23 +511,30 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
         return {"decision": "allow"}
 
     try:
-        rows = []
         with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rows.append(json.loads(line))
-                except Exception:
-                    continue
+            lines = fh.readlines()
+
+        if not lines:
+            return {"decision": "allow"}
 
         last_user_idx = -1
-        for i, row in enumerate(rows):
-            if row.get("type") == "USER_INPUT":
-                last_user_idx = i
+        for idx in range(len(lines) - 1, -1, -1):
+            try:
+                row = json.loads(lines[idx])
+                if row.get("type") == "USER_INPUT" or row.get("source") == "USER_EXPLICIT":
+                    last_user_idx = idx
+                    break
+            except Exception:
+                continue
 
-        turn_rows = rows[last_user_idx + 1 :] if last_user_idx >= 0 else rows
+        scan_lines = lines[last_user_idx + 1 :] if last_user_idx >= 0 else lines
+        turn_rows = []
+        for line in scan_lines:
+            try:
+                turn_rows.append(json.loads(line))
+            except Exception:
+                continue
+
         last_builder_idx = -1
         last_reviewer_idx = -1
         has_blocked = False

@@ -3,16 +3,78 @@
 
 import json
 import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+import hashlib
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from l3_map import workspace_hash  # noqa: E402
+def workspace_hash(workspace: str) -> str:
+    return hashlib.sha1(os.path.realpath(workspace).encode("utf-8")).hexdigest()[:12]
+
+
+def get_witness_path(workspace: str) -> Path:
+    return get_state_path().parent / "witness" / f"{workspace_hash(workspace)}.json"
+
+
+def load_witness(workspace: str) -> dict | None:
+    if not workspace:
+        return None
+    p = get_witness_path(workspace)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+    import tempfile
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_name, 0o600)
+    except OSError:
+        pass
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if fcntl:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX)
+                except OSError:
+                    pass
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+            if fcntl:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def save_witness(workspace: str, data: dict) -> None:
+    if not workspace:
+        return
+    p = get_witness_path(workspace)
+    _atomic_write_json(p, data)
 
 DEFAULT_PLUGIN_DATA = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "lumitome"
 
@@ -167,14 +229,11 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     path = get_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     conv = state.get("conv_injected")
     if isinstance(conv, dict) and len(conv) > 50:
         keys = list(conv.keys())[-50:]
         state["conv_injected"] = {k: conv[k] for k in keys}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_write_json(path, state)
 
 
 def resolve_role_model(mode: str, role: str, parent_model_name: str = "") -> str:
@@ -187,37 +246,69 @@ def resolve_role_model(mode: str, role: str, parent_model_name: str = "") -> str
     return cfg["models"].get(role, "inherit")
 
 
-def format_status(state: dict, parent_model_name: str = "") -> str:
-    mode_key = state.get("mode", "normal")
-    cfg = MODES.get(mode_key, MODES["normal"])
-    status_str = "ON" if state.get("enabled", True) else "OFF"
-    flow = state.get("flow", "serial")
-    lines = [
-        f"Status   : {status_str}",
-        f"Mode     : {cfg['label']} ({mode_key})",
-        f"Alur     : {flow}",
-        f"State    : {get_state_path()}",
-        "",
-        "Pembagian 4 Peran:",
-        f"  - Thinking (`lumi-thinking`) : {cfg['display_models']['Thinking']} [tier={resolve_role_model(mode_key, 'lumi-thinking', parent_model_name)}]",
-        f"  - Search   (`lumi-search`)   : {cfg['display_models']['Search']} [tier={resolve_role_model(mode_key, 'lumi-search', parent_model_name)}]",
-        f"  - Builder  (`lumi-builder`)  : {cfg['display_models']['Builder']} [tier={resolve_role_model(mode_key, 'lumi-builder', parent_model_name)}]",
-        f"  - Reviewer (`lumi-reviewer`) : {cfg['display_models']['Reviewer']} [tier={resolve_role_model(mode_key, 'lumi-reviewer', parent_model_name)}]",
-        "",
-        f"Rigor: {cfg['rigor']}",
-    ]
-    return "\n".join(lines)
+def digest_text(text: str, max_bytes: int = 8192) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+
+    lines = text.splitlines()
+    total_lines = len(lines)
+    total_bytes = len(encoded)
+
+    err_count = 0
+    fail_count = 0
+    warn_count = 0
+
+    error_lines_indices = set()
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if any(k in low for k in ("error", "exception", "traceback", "failed", "failure", "fatal", "crit")):
+            err_count += 1
+            if "fail" in low:
+                fail_count += 1
+            start_ctx = max(0, idx - 2)
+            end_ctx = min(total_lines, idx + 3)
+            for c_idx in range(start_ctx, end_ctx):
+                error_lines_indices.add(c_idx)
+        if "warn" in low:
+            warn_count += 1
+
+        if line.startswith("diff --git") or line.startswith("--- ") or line.startswith("+++ "):
+            error_lines_indices.add(idx)
+
+    sorted_indices = sorted(list(error_lines_indices))
+    snippet_lines = []
+    last_i = -999
+    for i in sorted_indices:
+        if i != last_i + 1 and snippet_lines:
+            snippet_lines.append("...")
+        snippet_lines.append(f"{i+1:4d} | {lines[i]}")
+        last_i = i
+
+    tail_lines = [f"{i+1:4d} | {lines[i]}" for i in range(max(0, total_lines - 15), total_lines)]
+
+    header = (
+        f"[DIGEST SUMMARY]\n"
+        f"- Total lines: {total_lines}, Total bytes: {total_bytes} (exceeds limit {max_bytes} bytes)\n"
+        f"- Errors: {err_count}, Fails: {fail_count}, Warnings: {warn_count}\n"
+        f"--- RELEVANT EXTRACTS & TRACEBACKS (+/-2 context) ---"
+    )
+
+    body_chunks = [header] + snippet_lines + ["--- TAIL (last 15 lines) ---"] + tail_lines
+    result_text = "\n".join(body_chunks)
+
+    res_bytes = result_text.encode("utf-8")
+    while len(res_bytes) > max_bytes and len(result_text) > 0:
+        result_text = result_text[:-100] if len(result_text) > 100 else result_text[:-1]
+        res_bytes = result_text.encode("utf-8")
+
+    return result_text
 
 
 def build_review_packet(workspace: str) -> str:
+    import subprocess
     ws = os.path.realpath(workspace or os.getcwd())
-    w_path = get_state_path().parent / "witness" / f"{workspace_hash(ws)}.json"
-    witness = {"status": "UNRUN"}
-    if w_path.is_file():
-        try:
-            witness = json.loads(w_path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    witness = load_witness(ws) or {"status": "UNRUN"}
 
     def _git(args: list[str]) -> str:
         try:
@@ -228,9 +319,10 @@ def build_review_packet(workspace: str) -> str:
 
     status_out = _git(["status", "--short"]) or "(clean / non-git)"
     diff_stat = _git(["diff", "--stat"]) or "(no unstaged diff)"
-    diff_lines = _git(["diff"]).splitlines()
-    if len(diff_lines) > 300:
-        diff_body = "\n".join(diff_lines[:300]) + f"\n... (truncated {len(diff_lines) - 300} lines)"
+    diff_raw = _git(["diff"])
+    diff_lines = diff_raw.splitlines() if diff_raw else []
+    if len(diff_lines) > 300 or len(diff_raw.encode("utf-8")) > 8192:
+        diff_body = digest_text(diff_raw, max_bytes=8192)
     else:
         diff_body = "\n".join(diff_lines) or "(empty)"
 
@@ -240,11 +332,14 @@ def build_review_packet(workspace: str) -> str:
         f"## Runtime Witness\n```json\n{json.dumps(witness, indent=2)}\n```\n\n"
         f"## git status --short\n```text\n{status_out}\n```\n\n"
         f"## git diff --stat\n```text\n{diff_stat}\n```\n\n"
-        f"## git diff (bounded <=300 lines)\n```diff\n{diff_body}\n```\n"
+        f"## git diff (digest / bounded)\n```diff\n{diff_body}\n```\n"
     )
 
 
 def run_self_test() -> int:
+    import tempfile
+    import subprocess
+    import threading
     plugin_root = Path(__file__).resolve().parent.parent
     hook_path = plugin_root / "hooks" / "lumi_hook.py"
     shim_path = plugin_root / "scripts" / "codemem_shim.py"
@@ -460,14 +555,77 @@ def run_self_test() -> int:
         assert len(shim_lines) == 2 and shim_lines[1]["result"]["tools"] == []
 
         # 9. review-packet works
-        pkt = build_review_packet(str(ws))
-        assert "# Context-Stripped Reviewer Packet" in pkt
+        old_pd = os.environ.get("PLUGIN_DATA")
+        os.environ["PLUGIN_DATA"] = env["PLUGIN_DATA"]
+        try:
+            pkt = build_review_packet(str(ws))
+            assert "# Context-Stripped Reviewer Packet" in pkt
+        finally:
+            if old_pd is not None:
+                os.environ["PLUGIN_DATA"] = old_pd
+            else:
+                os.environ.pop("PLUGIN_DATA", None)
 
-    prod_state = load_state()
-    prod_state["enabled"] = True
-    prod_state["mode"] = "normal"
-    prod_state["flow"] = "serial"
-    save_state(prod_state)
+        # Test #10: bypass + allowlist is_readonly_shell_command
+        sys.path.insert(0, str(hook_path.parent))
+        from lumi_hook import is_readonly_shell_command, handle_stop
+        evil_cmds = [
+            "echo pwn > /tmp/evil",
+            "python3 -c \"import os\" lumi_ctl.py status",
+            "awk 'BEGIN{system (\"id\")}'",
+            "git diff --output=/tmp/evil",
+        ]
+        for ec in evil_cmds:
+            assert not is_readonly_shell_command(ec), f"Expected evil command blocked: {ec}"
+
+        good_cmds = [
+            "Get-ChildItem",
+            f"{sys.executable} plugins/lumitome/scripts/lumi_ctl.py status",
+        ]
+        for gc in good_cmds:
+            assert is_readonly_shell_command(gc), f"Expected good command allowed: {gc}"
+
+        # Test #11: digest_text 50 KB & UTF-8 multi-byte
+        big_log = "INFO ok\n" + ("ERROR: crash 🚀\n" * 2500)
+        dig50 = digest_text(big_log, max_bytes=8192)
+        assert len(dig50.encode("utf-8")) <= 8192
+        assert "[DIGEST SUMMARY]" in dig50
+
+        # Test #12: concurrency test _atomic_write_json in tmp
+        target_json = tmp / "concurrency.json"
+        con_errs = []
+        def c_worker(tid):
+            try:
+                for i in range(10):
+                    _atomic_write_json(target_json, {"tid": tid, "i": i})
+            except Exception as ex:
+                con_errs.append(ex)
+        threads = [threading.Thread(target=c_worker, args=(t,)) for t in range(4)]
+        for th in threads: th.start()
+        for th in threads: th.join()
+        assert not con_errs, f"Concurrency errors: {con_errs}"
+
+        # Test #13: handle_stop 2000 lines + 20 KB UTF-8
+        stop_big = tmp / "stop_big.jsonl"
+        s_lines = [json.dumps({"step_index": i, "type": "GENERIC", "content": "x" * 15000}) for i in range(2000)]
+        s_lines.append(json.dumps({"step_index": 2000, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "go"}))
+        s_lines.append(json.dumps({"step_index": 2001, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "VERDICT: PASS"}))
+        stop_big.write_text("\n".join(s_lines) + "\n", encoding="utf-8")
+        s_res = handle_stop(
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-big",
+                "transcriptPath": str(stop_big),
+                "workspacePaths": [str(ws)],
+                "fullyIdle": True,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+            },
+            load_state(),
+            "orchestrator",
+        )
+        assert isinstance(s_res, dict)
+
     print("SELF_TEST_OK")
     return 0
 
@@ -478,6 +636,32 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "review-packet":
         ws = argv[2] if len(argv) >= 3 else os.getcwd()
         print(build_review_packet(ws))
+        return 0
+    if len(argv) >= 2 and argv[1] == "digest":
+        max_b = 8192
+        file_arg = None
+        args_iter = iter(argv[2:])
+        for arg in args_iter:
+            if arg == "--max-bytes":
+                try:
+                    max_b = int(next(args_iter))
+                except (StopIteration, ValueError):
+                    pass
+            elif not file_arg:
+                file_arg = arg
+
+        if file_arg and file_arg != "-":
+            fp = Path(file_arg)
+            if not fp.is_file():
+                print(f"Error: file not found: {file_arg}", file=sys.stderr)
+                return 1
+            text_content = fp.read_text(encoding="utf-8", errors="replace")
+        elif file_arg == "-":
+            text_content = sys.stdin.read()
+        else:
+            text_content = sys.stdin.read()
+
+        print(digest_text(text_content, max_bytes=max_b))
         return 0
 
     state = load_state()

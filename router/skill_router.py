@@ -16,14 +16,13 @@ DOMAIN_ALIASES = {
     "lumi-motion-3d": ["blender", "3d", "rigging", "remotion", "gsap", "video", "ffmpeg", "animation", "motion", "render", "3dviz", "scrollcraft"],
     "lumi-gamedev-godot": ["godot", "gdscript", "game", "csharp", "nav", "shader", "xr", "physics", "gamedev"],
     "lumi-cad-sipil": ["cad", "dxf", "step", "sipil", "solidcraft", "dfm", "building", "parametric"],
-    "lumi-fullstack-rust": ["rust", "owasp", "security", "archify", "diagram", "stack", "fast", "blast"],
+    "lumi-fullstack-rust": ["rust", "owasp", "security", "archify", "diagram", "stack", "fast", "blast", "architecture"],
     "agikit-loopdesign": ["design", "ui", "css", "taste", "astryx", "ibelick", "loopdesign", "tailwind", "impeccable"],
     "lumi-office-kuliah": ["humanizer", "skripsi", "makalah", "docx", "pdf", "pptx", "drawio", "thesis", "laporan", "course"],
     "lumi-stealth-browser": ["browser", "stealth", "cloak", "cookie", "crawl"],
     "lumitome": ["lumitome", "orchestrator", "workflow", "review"],
     "chrome-devtools-plugin": ["devtools", "debug", "lcp", "performance", "a11y", "memory"],
     "modern-web-guidance-plugin": ["web", "html", "accessibility", "modern"],
-    "lumi-fullstack-rust": ["rust", "stack", "architecture"],
 }
 
 STOPWORDS = {"dan", "yang", "untuk", "di", "ke", "dari", "dengan", "buat", "bikin", "the", "and", "for", "with", "to", "in", "of", "a", "an", "is", "are"}
@@ -100,6 +99,9 @@ class SkillRouter:
                     "domain": domain,
                     "path": rel_path,
                     "tokens": tokenize(name + " " + desc + " " + domain),
+                    "_name_tokens": tokenize(name),
+                    "_domain_tokens": tokenize(domain),
+                    "_desc_tokens": tokenize(desc),
                     "_depth": len(path.parts)
                 })
             except Exception as e:
@@ -128,7 +130,16 @@ class SkillRouter:
     def search(self, query, top=5):
         q_tokens = tokenize(query)
         if not q_tokens or not self.skills:
-            return self.skills[:top]
+            return [
+                {
+                    "name": s["name"],
+                    "description": s["description"],
+                    "domain": s["domain"],
+                    "path": s["path"],
+                    "score": 0.0,
+                }
+                for s in self.skills[:top]
+            ]
 
         scores = defaultdict(float)
         k1 = 1.2
@@ -143,7 +154,6 @@ class SkillRouter:
         for idx, s in enumerate(self.skills):
             score = 0.0
             dl = len(s["tokens"])
-            s_tokens_counter = Counter(s["tokens"])
 
             if s["domain"] in boosted_domains:
                 score += 15.0
@@ -155,9 +165,9 @@ class SkillRouter:
                     score += 10.0
                     break
 
-            name_tokens = tokenize(s["name"])
-            domain_tokens = tokenize(s["domain"])
-            desc_tokens = tokenize(s["description"])
+            name_tokens = s["_name_tokens"]
+            domain_tokens = s["_domain_tokens"]
+            desc_tokens = s["_desc_tokens"]
 
             for qt in q_tokens:
                 if self.df[qt] == 0:
@@ -180,8 +190,14 @@ class SkillRouter:
         results = []
         for idx, sc in ranked[:top]:
             if sc > 0 or len(results) < top:
-                item = dict(self.skills[idx])
-                item["score"] = round(sc, 4)
+                orig = self.skills[idx]
+                item = {
+                    "name": orig["name"],
+                    "description": orig["description"],
+                    "domain": orig["domain"],
+                    "path": orig["path"],
+                    "score": round(sc, 4)
+                }
                 results.append(item)
         return results
 
