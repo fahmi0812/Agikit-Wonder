@@ -481,6 +481,15 @@ def run_self_test() -> int:
             })
             assert res_safe.get("decision") == "deny"
 
+        # Subagent can run git push origin main safely now that main/master push restriction is removed
+        res_push_ok = call_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "sub-1",
+            "transcriptPath": str(sub_transcript),
+            "toolCall": {"id": "4b", "name": "run_command", "args": {"CommandLine": "git push origin main"}},
+        })
+        assert res_push_ok.get("decision") == "allow"
+
         # 7. PostToolUse Witness transitions: test pass -> ATTESTED -> edit_file -> STALE -> Stop blocks
         call_hook({
             "hookEventName": "PostToolUse",

@@ -70,7 +70,6 @@ TEST_CMD_PATTERNS = [
 
 SAFETY_CMD_PATTERNS = [
     re.compile(r"\bgit\s+push\b.*(--force|-f|--delete)\b", re.IGNORECASE),
-    re.compile(r"\bgit\s+push\b.*\b(main|master)\b", re.IGNORECASE),
     re.compile(r"(^|[;&|]\s*)sudo\s+", re.IGNORECASE),
     re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|~|\$HOME)(\s|$)"),
     re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|~|\$HOME)(\s|$)"),
@@ -390,7 +389,7 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
                     "decision": "deny",
                     "reason": (
                         "[Lumitome Safety Guard] Perintah berbahaya/terlarang diblokir "
-                        "(push main/force, sudo lokal, rm -rf root/home, atau akses kredensial)."
+                        "(push --force/--delete, sudo lokal, rm -rf root/home, atau akses kredensial)."
                     ),
                 }
     elif tool_name in ("edit_file", "write_file"):
