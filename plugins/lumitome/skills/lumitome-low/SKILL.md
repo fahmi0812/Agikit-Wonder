@@ -1,4 +1,4 @@
----
+﻿---
 name: lumitome-low
 description: >-
   Aktifkan mode Lumitome Low (Thinking: Gemini 4 Neon, Search: Gemini 4 Hydrogen,
@@ -10,7 +10,7 @@ description: >-
 Jalankan perintah berikut untuk mengaktifkan dan memverifikasi mode **Lumitome Low**:
 
 ```bash
-/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py low
+python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py low
 ```
 
 ## Ketentuan Mode Lumitome Low

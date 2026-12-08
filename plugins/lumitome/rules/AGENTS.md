@@ -8,7 +8,7 @@ Ketika plugin `lumitome` aktif (dan tidak dimatikan lewat `/lumitome-off`), chat
 - **`lumi-thinking`** (`Role: "[Thinking] ..."`): perencanaan, arsitektur, spesifikasi, pemecahan tiket, pre-mortem risiko, dan re-planning saat worker `BLOCKED`.
 - **`lumi-search`** (`Role: "[Search] ..."`): pencarian cepat file, simbol, referensi, dan pemetaan konteks codebase (read-only). Manfaatkan **L3 Structural Map** & MCP **`lumitome-codemem`** (AST/call-graph di repo git) agar hemat konteks.
 - **`lumi-builder`** (`Role: "[Builder] ..."`): satu-satunya peran yang mengubah kode dan menjalankan build/test/lint. Hook `PostToolUse` melacak witness test (`ATTESTED` / `STALE` / `FAILED`) secara otomatis.
-- **`lumi-reviewer`** (`Role: "[Reviewer] ..."`): audit independen (*verifier-independent*, read-only) terhadap `git diff`, kualitas kode, witness test, dan kesesuaian acceptance criteria. Gunakan paket bebas-narasi via `/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py review-packet`.
+- **`lumi-reviewer`** (`Role: "[Reviewer] ..."`): audit independen (*verifier-independent*, read-only) terhadap `git diff`, kualitas kode, witness test, dan kesesuaian acceptance criteria. Gunakan paket bebas-narasi via `python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py review-packet`.
 
 ## 2. Matriks 5 Mode Lumitome
 Hook `PreToolUse` otomatis menegakkan tier `Model` tiap subagent sesuai mode aktif:

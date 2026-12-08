@@ -1,4 +1,4 @@
----
+﻿---
 name: lumitome-high
 description: >-
   Aktifkan mode Lumitome High (Thinking: Gemini 4 Carbon, Search: Gemini 4 Hydrogen,
@@ -10,7 +10,7 @@ description: >-
 Jalankan perintah berikut untuk mengaktifkan dan memverifikasi mode **Lumitome High**:
 
 ```bash
-/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py high
+python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py high
 ```
 
 ## Ketentuan Mode Lumitome High

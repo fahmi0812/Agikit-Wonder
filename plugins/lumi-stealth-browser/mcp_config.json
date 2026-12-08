@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "lumi-cloakbrowser": {
-      "command": "/usr/bin/python3",
+      "command": "{{PYTHON}}",
       "args": [
         "{{HOME}}/.gemini/config/plugins/lumi-stealth-browser/scripts/cloak_mcp_shim.py"
       ],

@@ -3,9 +3,11 @@ import sys
 import json
 import subprocess
 import os
+import shutil
+from pathlib import Path
 
 # Ensure ~/.local/bin is in PATH
-os.environ["PATH"] = "Path.home()/.local/bin:" + os.environ.get("PATH", "")
+os.environ["PATH"] = str(Path.home() / ".local" / "bin") + os.pathsep + os.environ.get("PATH", "")
 
 def fallback_mcp_loop():
     """
@@ -87,14 +89,10 @@ def fallback_mcp_loop():
 
 def main():
     # Attempt to run cloakbrowser-mcp via npx
-    npx_path = "Path.home()/.local/bin/npx"
-    if not os.path.exists(npx_path):
-        # try searching in PATH
-        for p in os.environ["PATH"].split(":"):
-            candidate = os.path.join(p, "npx")
-            if os.path.exists(candidate):
-                npx_path = candidate
-                break
+    npx_path = shutil.which("npx") or shutil.which("npx.cmd")
+    if not npx_path:
+        fallback_mcp_loop()
+        return
 
     cmd = [npx_path, "-y", "cloakbrowser-mcp"]
     sys.stderr.write(f"[cloak_mcp_shim] Spawning: {' '.join(cmd)}\n")

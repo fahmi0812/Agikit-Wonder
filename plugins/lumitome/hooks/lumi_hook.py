@@ -42,6 +42,14 @@ READONLY_CMD_VERBS = {
     "basename",
     "realpath",
     "uname",
+    "get-content",
+    "get-childitem",
+    "test-path",
+    "get-command",
+    "select-string",
+    "where-object",
+    "select-object",
+    "format-table",
 }
 READONLY_GIT_SUBS = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files"}
 
@@ -325,7 +333,7 @@ def is_readonly_shell_command(cmd: str) -> bool:
         tokens = seg.split()
         if not tokens:
             continue
-        verb = os.path.basename(tokens[0])
+        verb = os.path.basename(tokens[0]).lower()
         if verb == "git":
             idx = 1
             while idx < len(tokens) and tokens[idx].startswith("-"):
@@ -358,7 +366,8 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
                 }
     elif tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
-        if "/.git/hooks/" in target_path or target_path.endswith("/.git/config"):
+        norm_path = target_path.replace("\\", "/")
+        if "/.git/hooks/" in norm_path or norm_path.endswith("/.git/config"):
             return {
                 "decision": "deny",
                 "reason": "[Lumitome TCB Guard] Modifikasi .git/hooks atau .git/config diblokir.",
@@ -383,7 +392,9 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     if tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
-        if (artifact_dir and target_path.startswith(artifact_dir)) or "/.gemini/antigravity/brain/" in target_path:
+        norm_path = target_path.replace("\\", "/")
+        norm_artifact = artifact_dir.replace("\\", "/")
+        if (norm_artifact and norm_path.startswith(norm_artifact)) or "/.gemini/antigravity/brain/" in norm_path:
             return {"decision": "allow"}
         return {
             "decision": "deny",
@@ -442,7 +453,9 @@ def handle_post_tool_use(payload: dict) -> dict:
     elif tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
-        if (artifact_dir and target_path.startswith(artifact_dir)) or "/.gemini/antigravity/brain/" in target_path:
+        norm_path = target_path.replace("\\", "/")
+        norm_artifact = artifact_dir.replace("\\", "/")
+        if (norm_artifact and norm_path.startswith(norm_artifact)) or "/.gemini/antigravity/brain/" in norm_path:
             return {}
         witness = load_witness(ws)
         if witness and witness.get("status") == "ATTESTED":
