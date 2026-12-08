@@ -20,7 +20,11 @@ Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 pl
 Salin prompt di bawah ini ke chat Antigravity Anda:
 
 ```markdown
-Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `python3 scripts/install.py --target antigravity` (atau `python scripts/install.py --target antigravity` di Windows), lalu verifikasi seluruh 8 plugin & 3 server MCP (`lumitome-codemem`, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins` serta `python3 router/skill_router.py --self-test` (atau `python router/skill_router.py --self-test`). Tampilkan kartu Marketplace resmi Google untuk memasang:
+Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, deteksi OS/shell dan binary Python lokal (`python3`, `python`, atau `py`), lalu jalankan `scripts/install.py --target antigravity --verify`.
+
+Jika terjadi error pada tahap mana pun (kloning, dependensi/biner MCP, path `hooks.json`/`mcp_config.json`, izin akses, atau perbedaan lingkungan Windows/Linux/macOS), diagnosa penyebabnya dan perbaiki secara mandiri serta sesuaikan dengan sistem saya sampai seluruh proses berhasil tanpa error (hanya bertanya ke saya jika butuh izin/kredensial sistem).
+
+Setelah instalasi selesai, verifikasi seluruh 8 plugin & 3 server MCP (`lumitome-codemem`, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins`, pastikan `lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` dan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` sehingga semuanya terpasang sempurna. Laporkan ringkasan status terpasang beserta penyesuaian lokal yang dilakukan (jika ada), lalu tampilkan kartu Marketplace resmi Google untuk memasang:
 - Modern Web Guidance (`antigravity-plugins-official/plugin/modern-web-guidance-plugin`)
 - Elephant-Goldfish Model (EGM) (`antigravity-plugins-official/plugin/egm`)
 ```
@@ -32,7 +36,9 @@ Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direkto
 Salin prompt di bawah ini ke AI harness Anda:
 
 ```markdown
-Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, jalankan `./install.sh --target claude` atau `python scripts/install.py --target claude` (sesuaikan target dengan harness yang sedang digunakan seperti `cursor`, `codex`, `opencode`, atau `generic`), tautkan panduan `AGENTS-UNIVERSAL.md`, dan gunakan `python router/skill_router.py "<ringkasan tugas>" --top 5` agar hanya memuat maksimal 5 skill relevan per tugas untuk efisiensi konteks.
+Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, deteksi OS/shell dan binary Python lokal (`python3`, `python`, atau `py`), lalu jalankan `scripts/install.py --target claude` (sesuaikan `--target` dengan harness yang sedang digunakan: `cursor`, `codex`, `opencode`, atau `generic`).
+
+Jika terjadi error karena perbedaan sistem (Windows/Linux/macOS, path, permission, atau dependensi), diagnosa dan perbaiki secara mandiri serta sesuaikan dengan lingkungan saya sampai terpasang sempurna tanpa error. Setelah selesai, tautkan panduan `AGENTS-UNIVERSAL.md`, pastikan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK`, dan gunakan `router/skill_router.py "<ringkasan tugas>" --top 5` agar hanya memuat maksimal 5 skill relevan per tugas untuk efisiensi konteks.
 ```
 
 ---
