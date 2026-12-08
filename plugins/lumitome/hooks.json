@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "command": "python3 ./hooks/lumi_hook.py",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "command": "python3 ./hooks/lumi_hook.py",
         "timeout": 10
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+            "command": "python3 ./hooks/lumi_hook.py",
             "timeout": 10
           }
         ]
@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+            "command": "python3 ./hooks/lumi_hook.py",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "/usr/bin/python3 ./hooks/lumi_hook.py",
+        "command": "python3 ./hooks/lumi_hook.py",
         "timeout": 10
       }
     ]

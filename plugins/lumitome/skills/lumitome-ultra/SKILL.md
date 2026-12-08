@@ -1,4 +1,4 @@
----
+﻿---
 name: lumitome-ultra
 description: >-
   Aktifkan mode Lumitome Ultra (Thinking: Gemini 4 Carbon deep pre-mortem, Search: Gemini 4 Hydrogen,
@@ -10,7 +10,7 @@ description: >-
 Jalankan perintah berikut untuk mengaktifkan dan memverifikasi mode **Lumitome Ultra**:
 
 ```bash
-/usr/bin/python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py ultra
+python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py ultra
 ```
 
 ## Ketentuan Mode Lumitome Ultra

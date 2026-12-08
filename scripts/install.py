@@ -2,7 +2,7 @@
 """
 Installer Lintas-Platform (scripts/install.py)
 Supports antigravity, claude, cursor, codex, opencode, generic targets.
-Handles plugin copying, mcp_config.json placeholder replacement, binary downloads (codebase-memory-mcp, rust-blender-mcp), and verification.
+Handles plugin copying, mcp_config.json placeholder replacement, binary downloads/installs, and verification.
 """
 
 import os
@@ -13,6 +13,9 @@ import urllib.request
 import platform
 import subprocess
 from pathlib import Path
+
+def resolve_python_cmd():
+    return Path(sys.executable).as_posix()
 
 def get_platform_info():
     system = platform.system().lower()
@@ -45,9 +48,78 @@ def download_file(url, dest_path):
         return False
 
 def install_antigravity(repo_root, home, skip_downloads, verify):
+    home = Path(home)
     plugins_src = repo_root / "plugins"
     target_plugins_dir = home / ".gemini" / "config" / "plugins"
     target_plugins_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Install binaries FIRST before resolving {{CODEMEM_BIN}}
+    cb_bin_dir = home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin"
+    cb_bin_dir.mkdir(parents=True, exist_ok=True)
+    exe_ext = ".exe" if platform.system().lower() == "windows" else ""
+    cb_bin_name = f"codebase-memory-mcp{exe_ext}"
+    cb_bin = cb_bin_dir / cb_bin_name
+
+    if not skip_downloads:
+        # codebase-memory-mcp
+        if not shutil.which("codebase-memory-mcp") and not cb_bin.exists():
+            print("Installing codebase-memory-mcp via pip...")
+            try:
+                subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "codebase-memory-mcp"], check=False)
+            except Exception as e:
+                print(f"Warning: pip install codebase-memory-mcp failed: {e}")
+        
+        detected_cb = shutil.which("codebase-memory-mcp")
+        if not detected_cb:
+            scripts_dir = Path(sys.executable).parent / ("Scripts" if platform.system().lower() == "windows" else "bin")
+            candidate = scripts_dir / cb_bin_name
+            if candidate.exists():
+                detected_cb = str(candidate)
+        
+        if detected_cb and not cb_bin.exists():
+            try:
+                shutil.copy(detected_cb, cb_bin)
+                cb_bin.chmod(0o755)
+            except Exception:
+                pass
+        
+        if not cb_bin.exists():
+            os_name, arch = get_platform_info()
+            cb_url = f"https://github.com/EL4CTEO/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-{os_name}-{arch}{exe_ext}"
+            download_file(cb_url, cb_bin)
+
+        # rust-blender-mcp for lumi-motion-3d
+        blender_bin_dir = home / ".gemini" / "antigravity" / "plugin_data" / "lumi-motion-3d" / "bin"
+        blender_bin_dir.mkdir(parents=True, exist_ok=True)
+        blender_bin_name = f"rust-blender-mcp{exe_ext}"
+        blender_bin = blender_bin_dir / blender_bin_name
+        if not shutil.which("rust-blender-mcp") and not blender_bin.exists():
+            if shutil.which("npm"):
+                print("Installing @el4cteo/rust-blender-mcp via npm...")
+                try:
+                    npm_cmd = shutil.which("npm")
+                    subprocess.run([npm_cmd, "install", "-g", "@el4cteo/rust-blender-mcp"], check=False)
+                except Exception as e:
+                    print(f"Warning: npm install rust-blender-mcp failed: {e}")
+            
+            detected_blender = shutil.which("rust-blender-mcp")
+            if detected_blender and not blender_bin.exists() and not detected_blender.lower().endswith((".cmd", ".bat")):
+                try:
+                    shutil.copy(detected_blender, blender_bin)
+                    blender_bin.chmod(0o755)
+                except Exception:
+                    pass
+            
+            if not blender_bin.exists():
+                os_name, arch = get_platform_info()
+                blender_url = f"https://github.com/EL4CTEO/rust-blender-mcp/releases/download/latest/rust-blender-mcp-{os_name}-{arch}{exe_ext}"
+                download_file(blender_url, blender_bin)
+
+    final_cb_bin = cb_bin if cb_bin.exists() else (Path(shutil.which("codebase-memory-mcp") or (Path(sys.executable).parent / ("Scripts" if platform.system().lower() == "windows" else "bin") / cb_bin_name)))
+    codemem_bin_str = final_cb_bin.as_posix()
+
+    home_posix = home.as_posix()
+    py_exec = resolve_python_0 = resolve_python_cmd() # py_exec string
 
     print(f"Installing plugins to Antigravity config dir: {target_plugins_dir}")
     if plugins_src.exists():
@@ -55,35 +127,87 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
             if p.is_dir():
                 dest_plugin = target_plugins_dir / p.name
                 if dest_plugin.exists():
-                    shutil.rmtree(dest_plugin)
-                shutil.copytree(p, dest_plugin)
+                    try:
+                        shutil.rmtree(dest_plugin)
+                    except Exception:
+                        for sub_root, dirs, files in os.walk(dest_plugin, topdown=False):
+                            for name in files:
+                                try:
+                                    os.chmod(os.path.join(sub_root, name), 0o777)
+                                    os.remove(os.path.join(sub_root, name))
+                                except Exception:
+                                    pass
+                        try:
+                            shutil.rmtree(dest_plugin)
+                        except Exception:
+                            pass
+                if not dest_plugin.exists():
+                    shutil.copytree(p, dest_plugin)
+                else:
+                    for sub_root, dirs, files in os.walk(p):
+                        rel = os.path.relpath(sub_root, p)
+                        target_sub = dest_plugin if rel == "." else dest_plugin / rel
+                        os.makedirs(target_sub, exist_ok=True)
+                        for f in files:
+                            src_file = Path(sub_root) / f
+                            dst_file = target_sub / f
+                            try:
+                                if dst_file.exists():
+                                    os.chmod(dst_file, 0o777)
+                                    dst_file.unlink()
+                                shutil.copy2(src_file, dst_file)
+                            except Exception as e:
+                                print(f"Warning: could not copy {f}: {e}")
                 
-                # Replace {{HOME}} in mcp_config.json if present
+                # Replace placeholders in mcp_config.json via json.loads/dumps
                 mcp_cfg = dest_plugin / "mcp_config.json"
                 if mcp_cfg.exists():
                     try:
-                        content = mcp_cfg.read_text(encoding="utf-8")
-                        content = content.replace("{{HOME}}", str(home))
-                        mcp_cfg.write_text(content, encoding="utf-8")
+                        data = json.loads(mcp_cfg.read_text(encoding="utf-8"))
+                        servers = data.get("mcpServers", {})
+                        for srv_name, srv_cfg in servers.items():
+                            if "command" in srv_cfg:
+                                cmd_val = str(srv_cfg["command"])
+                                if cmd_val in ("/usr/bin/python3", "{{PYTHON}}", "python3"):
+                                    srv_cfg["command"] = py_exec
+                            if "args" in srv_cfg and isinstance(srv_cfg["args"], list):
+                                new_args = []
+                                for arg in srv_cfg["args"]:
+                                    arg_str = str(arg)
+                                    arg_str = arg_str.replace("{{HOME}}", home_posix)
+                                    arg_str = arg_str.replace("{{CODEMEM_BIN}}", codemem_bin_str)
+                                    new_args.append(arg_str)
+                                srv_cfg["args"] = new_args
+                        mcp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
                     except Exception as e:
                         print(f"Warning: Failed to process mcp_config.json for {p.name}: {e}")
 
-    if not skip_downloads:
-        os_name, arch = get_platform_info()
-        # codebase-memory-mcp v0.12.1
-        cb_bin_dir = home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin"
-        cb_bin = cb_bin_dir / "codebase-memory-mcp"
-        if not cb_bin.exists():
-            # Fallback URL or mock release binary download
-            cb_url = f"https://github.com/EL4CTEO/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-{os_name}-{arch}"
-            download_file(cb_url, cb_bin)
+                # Replace placeholders in hooks.json via json.loads/dumps
+                hooks_json = dest_plugin / "hooks.json"
+                if hooks_json.exists():
+                    try:
+                        h_data = json.loads(hooks_json.read_text(encoding="utf-8"))
+                        # hooks.json structure can be { "enforcer": { "SessionStart": [{ "command": "..." }] } }
+                        def walk_and_fix_hooks(node):
+                            if isinstance(node, dict):
+                                for k, v in node.items():
+                                    if k == "command" and isinstance(v, str):
+                                        cmd_str = v.strip()
+                                        for prefix in ("/usr/bin/python3", "{{PYTHON}}", "python3"):
+                                            if cmd_str.startswith(prefix + " ") or cmd_str == prefix:
+                                                remainder = cmd_str[len(prefix):].lstrip()
+                                                node[k] = f"{py_exec} {remainder}".strip()
+                                                break
+                                    else:
+                                        walk_and_fix_hooks(v)
+                            elif isinstance(node, list):
+                                for item in node:
+                                    walk_and_fix_hooks(item)
 
-        # rust-blender-mcp for lumi-motion-3d
-        blender_bin_dir = home / ".gemini" / "antigravity" / "plugin_data" / "lumi-motion-3d" / "bin"
-        blender_bin = blender_bin_dir / "rust-blender-mcp"
-        if not blender_bin.exists():
-            blender_url = f"https://github.com/EL4CTEO/rust-blender-mcp/releases/download/latest/rust-blender-mcp-{os_name}-{arch}"
-            download_file(blender_url, blender_bin)
+                        walk_and_fix_hooks(h_data)
+                        hooks_json.write_text(json.dumps(h_data, indent=2) + "\n", encoding="utf-8")
+                    except Exception as e:
+                        print(f"Warning: Failed to process hooks.json for {p.name}: {e}")
 
     if verify:
         lumitome_ctl = home / ".gemini" / "config" / "plugins" / "lumitome" / "scripts" / "lumi_ctl.py"
@@ -111,7 +235,6 @@ def export_skills_to_harness(repo_root, target_dir, selected_plugins):
                                 shutil.rmtree(dest_skill)
                             shutil.copytree(skill, dest_skill)
 
-    # Copy router & universal AGENTS
     router_script = repo_root / "router" / "skill_router.py"
     agents_univ = repo_root / "router" / "AGENTS-UNIVERSAL.md"
     if router_script.exists():
@@ -139,7 +262,6 @@ def main():
     if args.target == "antigravity":
         install_antigravity(repo_root, home, args.skip_downloads, args.verify)
     else:
-        # Determine default destination paths for other harnesses
         if args.dest:
             dest = Path(args.dest)
         elif args.target == "claude":
@@ -150,7 +272,7 @@ def main():
             dest = home / ".codex" / "skills"
         elif args.target == "opencode":
             dest = home / ".config" / "opencode" / "skills"
-        else: # generic
+        else:
             dest = repo_root / "agikit-wonder-skills"
 
         export_skills_to_harness(repo_root, dest, selected_plugins)

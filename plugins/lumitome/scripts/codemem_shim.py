@@ -8,6 +8,7 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -68,13 +69,19 @@ def run_noop_mcp() -> int:
 
 def main() -> int:
     bin_path = sys.argv[1] if len(sys.argv) >= 2 else ""
+    if not bin_path or not os.path.isfile(bin_path):
+        if bin_path and os.path.isfile(bin_path + ".exe"):
+            bin_path = bin_path + ".exe"
+        else:
+            cand = shutil.which("codebase-memory-mcp")
+            if cand:
+                bin_path = cand
     env_flag = os.environ.get("LUMI_CODEMEM", "")
     in_git = find_git_root(os.getcwd()) is not None
     enabled = (
         env_flag != "0"
         and bool(bin_path)
         and os.path.isfile(bin_path)
-        and os.access(bin_path, os.X_OK)
         and (env_flag == "1" or in_git)
     )
 

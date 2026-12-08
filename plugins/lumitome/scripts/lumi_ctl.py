@@ -14,7 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from l3_map import workspace_hash  # noqa: E402
 
-DEFAULT_PLUGIN_DATA = Path("Path.home()/.gemini/antigravity/plugin_data/lumitome")
+DEFAULT_PLUGIN_DATA = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "lumitome"
 
 MODES = {
     "low": {
@@ -262,7 +262,7 @@ def run_self_test() -> int:
 
         def call_hook(payload: dict) -> dict:
             proc = subprocess.run(
-                ["/usr/bin/python3", str(hook_path)],
+                [sys.executable, str(hook_path)],
                 input=json.dumps(payload),
                 text=True,
                 capture_output=True,
@@ -449,7 +449,7 @@ def run_self_test() -> int:
             + "\n"
         )
         shim_proc = subprocess.run(
-            ["/usr/bin/python3", str(shim_path), "/nonexistent/codebase-memory-mcp"],
+            [sys.executable, str(shim_path), "/nonexistent/codebase-memory-mcp"],
             input=shim_in,
             text=True,
             capture_output=True,
