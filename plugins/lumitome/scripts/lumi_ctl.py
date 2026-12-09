@@ -477,18 +477,23 @@ def run_self_test() -> int:
                 "hookEventName": "PreToolUse",
                 "conversationId": "conv-safe",
                 "transcriptPath": str(tr),
-                "toolCall": {"id": "4", "name": "run_command", "args": {"CommandLine": "git push --force origin main"}},
+                "toolCall": {"id": "4", "name": "run_command", "args": {"CommandLine": "sudo rm -rf /"}},
             })
             assert res_safe.get("decision") == "deny"
 
-        # Subagent can run git push origin main safely now that main/master push restriction is removed
-        res_push_ok = call_hook({
-            "hookEventName": "PreToolUse",
-            "conversationId": "sub-1",
-            "transcriptPath": str(sub_transcript),
-            "toolCall": {"id": "4b", "name": "run_command", "args": {"CommandLine": "git push origin main"}},
-        })
-        assert res_push_ok.get("decision") == "allow"
+        # Subagent can run git push (including --force-with-lease and --delete) now that force/delete push restriction is removed
+        for push_id, push_cmd in (
+            ("4b", "git push origin main"),
+            ("4c", "git push --force-with-lease origin main"),
+            ("4d", "git push origin --delete feat/test"),
+        ):
+            res_push_ok = call_hook({
+                "hookEventName": "PreToolUse",
+                "conversationId": "sub-1",
+                "transcriptPath": str(sub_transcript),
+                "toolCall": {"id": push_id, "name": "run_command", "args": {"CommandLine": push_cmd}},
+            })
+            assert res_push_ok.get("decision") == "allow"
 
         # 7. PostToolUse Witness transitions: test pass -> ATTESTED -> edit_file -> STALE -> Stop blocks
         call_hook({

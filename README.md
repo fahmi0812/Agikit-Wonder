@@ -99,6 +99,6 @@ Gunakan `/lumitome-status` untuk memeriksa atau mengganti mode yang sedang aktif
 ## 6. Keamanan, Privasi & Lisensi
 
 - **Zero Kredensial & Telemetri:** Repositori ini bersih dari file `.env`, kunci privat SSH, token API, dan telemetri tersembunyi.
-- **Safety Guard Bawaan:** Pemblokiran otomatis terhadap eksekusi `git push --force`, penggunaan `sudo`, serta akses langsung ke file sensitif.
+- **Safety Guard Bawaan:** Pemblokiran otomatis terhadap penggunaan `sudo`, penghapusan root/home, serta akses langsung ke file sensitif.
 - **Kebijakan CAPTCHA:** Penggunaan ekstensi penjelajahan privat (`CloakBrowser`) diwajibkan untuk berhenti total pada tantangan CAPTCHA / anti-bot manusia.
 - **Lisensi:** Didistribusikan di bawah [Lisensi MIT](LICENSE). Lihat juga catatan [NOTICE.md](NOTICE.md).
