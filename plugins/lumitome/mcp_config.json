@@ -6,6 +6,13 @@
         "{{HOME}}/.gemini/config/plugins/lumitome/scripts/codemem_shim.py",
         "{{CODEMEM_BIN}}"
       ]
+    },
+    "lumitome-fastsh": {
+      "command": "{{PYTHON}}",
+      "args": [
+        "{{HOME}}/.gemini/config/plugins/lumitome/scripts/fastsh_shim.py",
+        "{{FASTSH_BIN}}"
+      ]
     }
   }
 }

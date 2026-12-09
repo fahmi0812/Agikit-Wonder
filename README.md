@@ -4,7 +4,7 @@
 
 # Agikit-Wonder
 
-Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 plugin native + 5 Mode Lumitome + 3 MCP lokal) dan **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dilengkapi dengan portable BM25 Skill Router.
+Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 plugin native + 5 Mode Lumitome + 3 MCP lintas-platform + 1 MCP Windows (`fastsh`)) dan **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dilengkapi dengan portable BM25 Skill Router.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Plugins](https://img.shields.io/badge/Plugins-8-emerald.svg)](router/CATALOG.md)
@@ -24,7 +24,7 @@ Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direkto
 
 Jika terjadi error pada tahap mana pun (kloning, dependensi/biner MCP, path `hooks.json`/`mcp_config.json`, izin akses, atau perbedaan lingkungan Windows/Linux/macOS), diagnosa penyebabnya dan perbaiki secara mandiri serta sesuaikan dengan sistem saya sampai seluruh proses berhasil tanpa error (hanya bertanya ke saya jika butuh izin/kredensial sistem).
 
-Setelah instalasi selesai, verifikasi seluruh 8 plugin & 3 server MCP (`lumitome-codemem`, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins`, pastikan `lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` dan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` sehingga semuanya terpasang sempurna. Laporkan ringkasan status terpasang beserta penyesuaian lokal yang dilakukan (jika ada), lalu tampilkan kartu Marketplace resmi Google untuk memasang:
+Setelah instalasi selesai, verifikasi seluruh 8 plugin & server MCP (`lumitome-codemem`, `lumitome-fastsh` pada Windows, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins`, pastikan `lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` dan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` sehingga semuanya terpasang sempurna. Laporkan ringkasan status terpasang beserta penyesuaian lokal yang dilakukan (jika ada), lalu tampilkan kartu Marketplace resmi Google untuk memasang:
 - Modern Web Guidance (`antigravity-plugins-official/plugin/modern-web-guidance-plugin`)
 - Elephant-Goldfish Model (EGM) (`antigravity-plugins-official/plugin/egm`)
 ```
@@ -74,7 +74,7 @@ Jalankan perintah berikut di terminal Anda:
 | **lumi-motion-3d** | 10 | `lumi-motion-3d_lumi-rust-blender` | Blender 3D, GSAP, Remotion video & motionmaxxing |
 | **lumi-office-kuliah** | 9 | - | Akademik Indonesia (EYD V, tesis), presentasi & dokumen |
 | **lumi-stealth-browser** | 1 | `lumi-stealth-browser_lumi-cloakbrowser` | Penjelajahan privat anti-deteksi dan manajemen cookie |
-| **lumitome** | 6 | `lumitome_lumitome-codemem` | Orkestrasi multi-agen 4 peran dengan 5 mode eksekusi |
+| **lumitome** | 6 | `lumitome_lumitome-codemem`, `lumitome_lumitome-fastsh` (Windows) | Orkestrasi multi-agen 4 peran dengan 5 mode eksekusi |
 
 Lihat daftar skill selengkapnya di [router/CATALOG.md](router/CATALOG.md).
 

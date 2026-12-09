@@ -35,12 +35,29 @@ def get_platform_info():
         arch = machine
     return os_name, arch
 
-def download_file(url, dest_path):
+def download_file(url, dest_path, expected_sha256=None):
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {url} -> {dest_path} ...")
     try:
         urllib.request.urlretrieve(url, dest_path)
         dest_path.chmod(0o755)
+        if expected_sha256:
+            import hashlib
+            h = hashlib.sha256()
+            with open(dest_path, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            actual = h.hexdigest()
+            if actual.lower() != expected_sha256.lower():
+                print(f"Warning: SHA256 mismatch for {dest_path.name}! Expected {expected_sha256}, got {actual}")
+                try:
+                    dest_path.unlink()
+                except Exception:
+                    pass
+                return False
         print(f"Successfully downloaded {dest_path.name}")
         return True
     except Exception as e:
@@ -59,6 +76,10 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
     exe_ext = ".exe" if platform.system().lower() == "windows" else ""
     cb_bin_name = f"codebase-memory-mcp{exe_ext}"
     cb_bin = cb_bin_dir / cb_bin_name
+
+    FASTSH_VERSION = "v1.4.0"
+    FASTSH_WIN_URL = "https://github.com/QwinkleTee/fastsh/releases/download/v1.4.0/fastsh-windows-x86_64.exe"
+    FASTSH_WIN_SHA256 = "fa9edce7f6946e05301cb5daba04a4f16d31af7731a56f40cb0cf60e3a2b52ac"
 
     if not skip_downloads:
         # codebase-memory-mcp
@@ -93,6 +114,31 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
         blender_bin_dir.mkdir(parents=True, exist_ok=True)
         blender_bin_name = f"rust-blender-mcp{exe_ext}"
         blender_bin = blender_bin_dir / blender_bin_name
+
+        def extract_rust_blender_from_npm():
+            if os.name == "nt" and shutil.which("npm"):
+                try:
+                    npm_root_proc = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True, check=False)
+                    if npm_root_proc.returncode == 0:
+                        npm_global_root = Path(npm_root_proc.stdout.strip())
+                        candidate_dll_bin = npm_global_root / "@el4cteo" / "rust-blender-mcp" / "node_modules" / "@el4cteo" / "rust-blender-mcp-win32-x64" / "bin"
+                        if candidate_dll_bin.is_dir():
+                            exe_src = candidate_dll_bin / "rust-blender-mcp.exe"
+                            dll_src = candidate_dll_bin / "bmcp_bridge.dll"
+                            if exe_src.is_file():
+                                try:
+                                    shutil.copy(exe_src, blender_bin)
+                                    blender_bin.chmod(0o755)
+                                except Exception:
+                                    pass
+                            if dll_src.is_file():
+                                try:
+                                    shutil.copy(dll_src, blender_bin_dir / "bmcp_bridge.dll")
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
+
         if not shutil.which("rust-blender-mcp") and not blender_bin.exists():
             if shutil.which("npm"):
                 print("Installing @el4cteo/rust-blender-mcp via npm...")
@@ -101,6 +147,8 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                     subprocess.run([npm_cmd, "install", "-g", "@el4cteo/rust-blender-mcp"], check=False)
                 except Exception as e:
                     print(f"Warning: npm install rust-blender-mcp failed: {e}")
+
+            extract_rust_blender_from_npm()
             
             detected_blender = shutil.which("rust-blender-mcp")
             if detected_blender and not blender_bin.exists() and not detected_blender.lower().endswith((".cmd", ".bat")):
@@ -114,12 +162,25 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                 os_name, arch = get_platform_info()
                 blender_url = f"https://github.com/EL4CTEO/rust-blender-mcp/releases/download/latest/rust-blender-mcp-{os_name}-{arch}{exe_ext}"
                 download_file(blender_url, blender_bin)
+        else:
+            extract_rust_blender_from_npm()
+
+        # fastsh on Windows
+        os_name, arch = get_platform_info()
+        fastsh_bin = cb_bin_dir / "fastsh.exe"
+        if os_name == "windows" and arch == "amd64":
+            if not fastsh_bin.exists():
+                download_file(FASTSH_WIN_URL, fastsh_bin, expected_sha256=FASTSH_WIN_SHA256)
 
     final_cb_bin = cb_bin if cb_bin.exists() else (Path(shutil.which("codebase-memory-mcp") or (Path(sys.executable).parent / ("Scripts" if platform.system().lower() == "windows" else "bin") / cb_bin_name)))
     codemem_bin_str = final_cb_bin.as_posix()
 
+    os_name, arch = get_platform_info()
+    fastsh_bin_path = cb_bin_dir / "fastsh.exe" if os_name == "windows" else (cb_bin_dir / "fastsh")
+    fastsh_bin_str = fastsh_bin_path.as_posix()
+
     home_posix = home.as_posix()
-    py_exec = resolve_python_0 = resolve_python_cmd() # py_exec string
+    py_exec = resolve_python_cmd() # py_exec string
 
     print(f"Installing plugins to Antigravity config dir: {target_plugins_dir}")
     if plugins_src.exists():
@@ -176,6 +237,7 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                                     arg_str = str(arg)
                                     arg_str = arg_str.replace("{{HOME}}", home_posix)
                                     arg_str = arg_str.replace("{{CODEMEM_BIN}}", codemem_bin_str)
+                                    arg_str = arg_str.replace("{{FASTSH_BIN}}", fastsh_bin_str)
                                     new_args.append(arg_str)
                                 srv_cfg["args"] = new_args
                         mcp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

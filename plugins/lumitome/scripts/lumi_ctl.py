@@ -40,6 +40,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     except ImportError:
         fcntl = None
     import tempfile
+    import time
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
@@ -60,7 +61,18 @@ def _atomic_write_json(path: Path, data: dict) -> None:
                     fcntl.flock(fh, fcntl.LOCK_UN)
                 except OSError:
                     pass
-        os.replace(tmp_name, path)
+        replaced = False
+        for attempt in range(20):
+            try:
+                os.replace(tmp_name, path)
+                replaced = True
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
+        if not replaced:
+            os.replace(tmp_name, path)
     except Exception:
         try:
             if tmp_path.exists():
@@ -568,6 +580,22 @@ def run_self_test() -> int:
         shim_lines = [json.loads(l) for l in shim_proc.stdout.strip().splitlines() if l.strip()]
         assert len(shim_lines) == 2 and shim_lines[1]["result"]["tools"] == []
 
+        # 8b. fastsh_shim.py with LUMI_FASTSH=0 fallback responds to initialize & tools/list (`tools == []`)
+        fastsh_path = hook_path.parent.parent / "scripts" / "fastsh_shim.py"
+        env_fastsh = os.environ.copy()
+        env_fastsh["LUMI_FASTSH"] = "0"
+        fastsh_proc = subprocess.run(
+            [sys.executable, str(fastsh_path), "/nonexistent/fastsh.exe"],
+            input=shim_in,
+            text=True,
+            capture_output=True,
+            cwd=str(ws),
+            env=env_fastsh,
+            check=True,
+        )
+        fastsh_lines = [json.loads(l) for l in fastsh_proc.stdout.strip().splitlines() if l.strip()]
+        assert len(fastsh_lines) == 2 and fastsh_lines[1]["result"]["tools"] == []
+
         # 9. review-packet works
         old_pd = os.environ.get("PLUGIN_DATA")
         os.environ["PLUGIN_DATA"] = env["PLUGIN_DATA"]
@@ -588,6 +616,9 @@ def run_self_test() -> int:
             "python3 -c \"import os\" lumi_ctl.py status",
             "awk 'BEGIN{system (\"id\")}'",
             "git diff --output=/tmp/evil",
+            'git diff "--output=/tmp/evil"',
+            'find . "-delete"',
+            'find . "-exec" whoami +',
         ]
         for ec in evil_cmds:
             assert not is_readonly_shell_command(ec), f"Expected evil command blocked: {ec}"

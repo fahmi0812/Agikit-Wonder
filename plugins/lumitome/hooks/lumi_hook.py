@@ -315,11 +315,18 @@ def is_readonly_shell_command(cmd: str) -> bool:
         while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", seg):
             seg = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", "", seg, count=1)
         try:
-            tokens = shlex.split(seg, posix=True)
+            tokens = shlex.split(seg, posix=(os.name != "nt"))
         except Exception:
             tokens = seg.split()
         if not tokens:
             continue
+
+        for idx_tok in range(len(tokens)):
+            t = tokens[idx_tok]
+            if (t.startswith('"') and t.endswith('"')) or (t.startswith("'") and t.endswith("'")):
+                tokens[idx_tok] = t[1:-1]
+            elif t.startswith('"') or t.startswith("'"):
+                tokens[idx_tok] = t.strip('"\'')
 
         verb_raw = tokens[0].replace("\\", "/")
         verb = os.path.basename(verb_raw).lower()

@@ -24,3 +24,4 @@
 | text-to-cad | `earthtojake/text-to-cad` |
 | solidcraft | `tangency-labs/solidcraft` |
 | codebase-memory-mcp | `DeusData/codebase-memory-mcp` |
+| fastsh | `QwinkleTee/fastsh` |

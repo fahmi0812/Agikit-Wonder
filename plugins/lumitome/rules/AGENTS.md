@@ -6,7 +6,7 @@ Ketika plugin `lumitome` aktif (dan tidak dimatikan lewat `/lumitome-off`), chat
 
 ## 1. Empat Peran Tetap
 - **`lumi-thinking`** (`Role: "[Thinking] ..."`): perencanaan, arsitektur, spesifikasi, pemecahan tiket, pre-mortem risiko, dan re-planning saat worker `BLOCKED`.
-- **`lumi-search`** (`Role: "[Search] ..."`): pencarian cepat file, simbol, referensi, dan pemetaan konteks codebase (read-only). Manfaatkan **L3 Structural Map** & MCP **`lumitome-codemem`** (AST/call-graph di repo git) agar hemat konteks.
+- **`lumi-search`** (`Role: "[Search] ..."`): pencarian cepat file, simbol, referensi, dan pemetaan konteks codebase (read-only). Manfaatkan **L3 Structural Map**, MCP **`lumitome-codemem`** (AST/call-graph di repo git), serta MCP **`lumitome-fastsh`** (khusus Windows: subagent teknis seperti `lumi-builder` dan `lumi-search` dianjurkan memakai tool MCP `lumitome-fastsh` seperti `run`, `run_batch`, `session` beserta built-in `rg`, `fd`, `awk`, `jq`, `sed`, `diff`, `outline`, `slice` untuk menghindari overhead startup PowerShell dan pipe-hang stalls).
 - **`lumi-builder`** (`Role: "[Builder] ..."`): satu-satunya peran yang mengubah kode dan menjalankan build/test/lint. Hook `PostToolUse` melacak witness test (`ATTESTED` / `STALE` / `FAILED`) secara otomatis.
 - **`lumi-reviewer`** (`Role: "[Reviewer] ..."`): audit independen (*verifier-independent*, read-only) terhadap `git diff`, kualitas kode, witness test, dan kesesuaian acceptance criteria. Gunakan paket bebas-narasi via `python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py review-packet`.
 
