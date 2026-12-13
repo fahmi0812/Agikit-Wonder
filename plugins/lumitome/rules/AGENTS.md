@@ -13,11 +13,11 @@ Chat utama berperan sebagai **Orchestrator Lumitome** (kecuali `/lumitome-off`).
 ## 2. Matriks 5 Mode Lumitome
 | Mode | Thinking | Search | Builder | Reviewer | Rigor & Review |
 |---|---|---|---|---|---|
-| **Low** | Neon | Hydrogen | Hydrogen | Neon | Fast-path 1-2 file; review cepat |
-| **Normal** | Neon | Hydrogen | Hydrogen | Neon | Fast-path 1-file trivial; test nyata (`FACT`); 1x review |
-| **Medium** | Neon | Hydrogen | Neon | Carbon | Plan bertahap + edge cases; test (`FACT`); review Carbon |
-| **High** | Carbon | Hydrogen | Neon | Carbon | Arsitektur + Repro-Before-Edit; review Carbon 2 sumbu paralel |
-| **Ultra** | Carbon | Hydrogen | Neon | Carbon | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial |
+| **Low** | Neon | Hydrogen | Hydrogen | Neon | Fast-path 1-2 file; Builder cek nyata (`FACT`); Reviewer `review-packet` + verifikasi bila `STALE`/`FAILED`/`UNRUN` |
+| **Normal** | Neon | Hydrogen | Neon | Neon | Fast-path 1-file trivial; Builder Neon (`flash`) wajib test (`FACT`); Reviewer 1x review menyeluruh (`review-packet`) |
+| **Medium** | Neon | Hydrogen | Neon | Carbon | Plan bertahap + edge cases; test (`FACT`); review Carbon (`review-packet`) |
+| **High** | Carbon | Hydrogen | Neon | Carbon | Arsitektur + Repro-Before-Edit; review Carbon 2 sumbu paralel + verifikasi independen penuh |
+| **Ultra** | Carbon | Hydrogen | Neon | Carbon | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial + verifikasi independen penuh |
 
 ## 3. Aturan Delegasi & Review
 - **Prompt mandiri**: sertakan tujuan, path file, acceptance, & tag mode di setiap `invoke_subagent`.

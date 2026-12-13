@@ -87,7 +87,7 @@ Lumitome menyediakan 5 mode eksekusi multi-agen serial/paralel untuk kontrol kua
 | Mode | Thinking | Search | Builder | Reviewer | Karakteristik & Rigor |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Lumitome Low** (`/lumitome-low`) | Neon | Hydrogen | Hydrogen | Neon | Fast-path cepat (1-2 file), 1x review cepat. |
-| **Lumitome Normal** (`/lumitome-normal`) | Neon | Hydrogen | Hydrogen | Neon | Standar default, Builder wajib jalankan test, 1x review menyeluruh. |
+| **Lumitome Normal** (`/lumitome-normal`) | Neon | Hydrogen | Neon | Neon | Standar default, Builder kelas Neon (`flash`) wajib jalankan test nyata, 1x review menyeluruh. |
 | **Lumitome Medium** (`/lumitome-medium`) | Neon | Hydrogen | Neon | Carbon | Perencanaan bertahap, edge cases, review Carbon. |
 | **Lumitome High** (`/lumitome-high`) | Carbon | Hydrogen | Neon | Carbon | Arsitektur ketat, Repro-Before-Edit, Review Carbon 2 sumbu paralel. |
 | **Lumitome Ultra** (`/lumitome-ultra`) | Carbon | Hydrogen | Neon | Carbon | Deep pre-mortem, full test/lint, Review Carbon 2 sumbu + Adversarial Audit. |

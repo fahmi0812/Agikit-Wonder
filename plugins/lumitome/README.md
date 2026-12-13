@@ -7,7 +7,7 @@ Adaptasi native dari sistem delegasi 4 peran `/subagent` Lumitome untuk Antigrav
 | Perintah | Thinking | Search | Builder | Reviewer | Rigor & Review |
 |---|---|---|---|---|---|
 | `/lumitome-low` | Neon (`flash`) | Hydrogen (`flash_lite`) | Hydrogen (`flash_lite`) | Neon (`flash`) | Fast-path 1–2 file, 1× review cepat |
-| `/lumitome-normal` | Neon (`flash`) | Hydrogen (`flash_lite`) | Hydrogen (`flash_lite`) | Neon (`flash`) | Default · wajib test (`FACT`), 1× review menyeluruh |
+| `/lumitome-normal` | Neon (`flash`) | Hydrogen (`flash_lite`) | Neon (`flash`) | Neon (`flash`) | Default · wajib test (`FACT`), 1× review menyeluruh |
 | `/lumitome-medium` | Neon (`flash`) | Hydrogen (`flash_lite`) | Neon (`flash`) | Carbon (`pro`) | Plan bertahap + edge cases, 1× review Carbon |
 | `/lumitome-high` | Carbon (`pro`) | Hydrogen (`flash_lite`) | Neon (`flash`) | Carbon (`pro`) | Repro-Before-Edit, **Review Carbon 2 sumbu paralel** |
 | `/lumitome-ultra` | Carbon (`pro`) | Hydrogen (`flash_lite`) | Neon (`inherit` / `flash`) | Carbon (`pro`) | Pre-mortem + full test/lint, **Review Carbon 2 sumbu + Adversarial** |

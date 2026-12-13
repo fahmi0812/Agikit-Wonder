@@ -62,11 +62,26 @@ READONLY_CMD_VERBS = {
 READONLY_GIT_SUBS = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files"}
 
 TEST_CMD_PATTERNS = [
-    re.compile(r"\b(pytest|vitest|jest|mocha|unittest|mypy|ruff|eslint|tsc)\b", re.IGNORECASE),
-    re.compile(r"\b(npm|pnpm|yarn|bun)\s+(test|run\s+(test|lint|validate|check|build))\b", re.IGNORECASE),
-    re.compile(r"\b(cargo|go)\s+(test|check|vet|clippy)\b", re.IGNORECASE),
-    re.compile(r"lumi_ctl\.py\s+--self-test\b"),
+    re.compile(r"^(?:pytest|vitest|jest|mocha|mypy|ruff|eslint|tsc|phpunit|rspec)\b", re.IGNORECASE),
+    re.compile(r"^(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|lint|validate|check|build))\b", re.IGNORECASE),
+    re.compile(r"^(?:cargo|go)\s+(?:test|check|vet|clippy)\b", re.IGNORECASE),
+    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:-m\s+(?:pytest|unittest|mypy|ruff)\b|.*(?:lumi_ctl\.py|skill_router\.py)\s+--self-test\b|.*\btest\w*\.py\b)", re.IGNORECASE),
+    re.compile(r"^(?:node(?:\.exe)?)\s+--test\b", re.IGNORECASE),
+    re.compile(r"^(?:deno|flutter|swift|dotnet)\s+(?:test|build)\b", re.IGNORECASE),
+    re.compile(r"^(?:\.?[\\/]?mvnw(?:\.cmd)?|mvn|\.?[\\/]?gradlew(?:\.bat)?|gradle)\s+(?:test|check)\b", re.IGNORECASE),
+    re.compile(r"^make\s+(?:-C\s+\S+\s+)?(?:test|check|lint|build)\b", re.IGNORECASE),
 ]
+
+SYNTAX_CMD_PATTERNS = [
+    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?-m\s+py_compile\b", re.IGNORECASE),
+    re.compile(r"^(?:node(?:\.exe)?)\s+--check\b", re.IGNORECASE),
+    re.compile(r"^(?:bash|sh|zsh)\s+-n\b", re.IGNORECASE),
+    re.compile(r"^(?:ruby)\s+-c\b", re.IGNORECASE),
+    re.compile(r"^(?:php)\s+-l\b", re.IGNORECASE),
+]
+
+NON_CODE_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".pdf", ".lock"}
+NON_CODE_NAMES = {"license", "notice", ".gitignore", ".gitattributes", ".editorconfig"}
 
 SAFETY_CMD_PATTERNS = [
     re.compile(r"(^|[;&|]\s*)sudo\s+", re.IGNORECASE),
@@ -100,10 +115,19 @@ def resolve_workspace(payload: dict) -> str:
         cand = str(ws_list[0] or "").strip()
         if cand and os.path.isdir(cand):
             return os.path.realpath(cand)
+    tool_call = payload.get("toolCall") or {}
+    args = tool_call.get("args") or {}
+    if isinstance(args, dict):
+        p = str(args.get("Path") or "").strip()
+        if p:
+            p_abs = os.path.abspath(p)
+            d = os.path.dirname(p_abs)
+            if os.path.isdir(d):
+                return os.path.realpath(d)
     cwd = str(payload.get("cwd") or "").strip()
     if cwd and os.path.isdir(cwd):
         return os.path.realpath(cwd)
-    return ""
+    return os.path.realpath(os.getcwd())
 
 
 
@@ -466,8 +490,49 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     return {"decision": "allow"}
 
 
+def classify_verification_command(cmd: str) -> str | None:
+    s = (cmd or "").strip()
+    if not s:
+        return None
+    if re.search(r"(?:\|\||;)\s*(?:true\b|:(?:\s|$|;|\||&))", s, re.IGNORECASE):
+        return None
+    if is_readonly_shell_command(s):
+        # Exception: lumi_ctl.py --self-test is readonly shell command but a valid test command
+        if not re.search(r"\blumi_ctl\.py\s+--self-test\b", s):
+            return None
+
+    raw_segments = re.split(r"\s*(?:&&|\|\||;)\s*", s)
+    has_test = False
+    has_syntax = False
+
+    for seg in raw_segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", seg):
+            seg = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", "", seg, count=1)
+        seg_lower = seg.lower()
+        if seg_lower.startswith("cd ") or seg_lower == "cd":
+            continue
+
+        matched_t = any(p.search(seg) for p in TEST_CMD_PATTERNS)
+        if matched_t:
+            has_test = True
+            break
+
+        matched_s = any(p.search(seg) for p in SYNTAX_CMD_PATTERNS)
+        if matched_s:
+            has_syntax = True
+
+    if has_test:
+        return "test"
+    if has_syntax:
+        return "syntax"
+    return None
+
+
 def is_test_command(cmd: str) -> bool:
-    return any(p.search(cmd or "") for p in TEST_CMD_PATTERNS)
+    return classify_verification_command(cmd) == "test"
 
 
 def handle_post_tool_use(payload: dict) -> dict:
@@ -480,17 +545,28 @@ def handle_post_tool_use(payload: dict) -> dict:
 
     ws = resolve_workspace(payload)
     if not ws:
+        target_path = str(args.get("Path") or "")
+        if target_path:
+            p_abs = os.path.realpath(target_path)
+            ws = os.path.dirname(p_abs)
+    if not ws:
         return {}
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     if tool_name == "run_command":
         cmd = str(args.get("CommandLine") or "")
-        if is_test_command(cmd):
+        v_tier = classify_verification_command(cmd)
+        if v_tier:
             err = str(payload.get("error") or "")
+            existing = load_witness(ws)
+            if v_tier == "syntax" and not err and existing and existing.get("status") == "FAILED":
+                return {}
+            new_status = "FAILED" if err else "ATTESTED"
             save_witness(
                 ws,
                 {
-                    "status": "FAILED" if err else "ATTESTED",
+                    "status": new_status,
+                    "tier": v_tier,
                     "command": cmd[:200],
                     "error": err[:200],
                     "workspace": ws,
@@ -498,28 +574,45 @@ def handle_post_tool_use(payload: dict) -> dict:
                 },
             )
     elif tool_name in ("edit_file", "write_file"):
+        if payload.get("error"):
+            return {}
         target_path = str(args.get("Path") or "")
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
         norm_path = target_path.replace("\\", "/")
         norm_artifact = artifact_dir.replace("\\", "/")
         if (norm_artifact and norm_path.startswith(norm_artifact)) or "/.gemini/antigravity/brain/" in norm_path:
             return {}
+        
+        base_lower = os.path.basename(target_path).lower()
+        ext_lower = os.path.splitext(base_lower)[1]
+        if base_lower in NON_CODE_NAMES or ext_lower in NON_CODE_EXTS:
+            return {}
+
         witness = load_witness(ws)
-        if witness and witness.get("status") == "ATTESTED":
-            witness["status"] = "STALE"
-            witness["staleReason"] = f"File diubah setelah test terakhir: {os.path.basename(target_path)}"
-            witness["updatedAt"] = now_iso
-            save_witness(ws, witness)
+        current_status = witness.get("status") if witness else None
+        if current_status == "FAILED":
+            return {}
+        
+        stale_status = "STALE"
+        stale_reason = f"File diubah setelah test terakhir: {os.path.basename(target_path)}"
+        if not witness:
+            witness = {"workspace": ws}
+        witness["status"] = stale_status
+        witness["staleReason"] = stale_reason
+        witness["updatedAt"] = now_iso
+        save_witness(ws, witness)
 
     return {}
+
+
+MAX_GATE_RETRIES = 3
+VERDICT_RE = re.compile(r"(?:^|\n|content=)\s*(?:\*\*|`)?VERDICT(?:\*\*|`)?:\s*(PASS|FAIL)\b(?!\s*\|)", re.IGNORECASE)
 
 
 def handle_stop(payload: dict, state: dict, session: str) -> dict:
     if not state.get("enabled", True) or session != "orchestrator":
         return {"decision": "allow"}
     if not payload.get("fullyIdle"):
-        return {"decision": "allow"}
-    if payload.get("continuationActive"):
         return {"decision": "allow"}
     if payload.get("terminationReason") != "NO_TOOL_CALL":
         return {"decision": "allow"}
@@ -547,11 +640,37 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
 
         scan_lines = lines[last_user_idx + 1 :] if last_user_idx >= 0 else lines
         turn_rows = []
-        for line in scan_lines:
+        gate_retries = 0
+        last_gate_msg_idx = -1
+        has_subagent_after_gate = False
+
+        for i, line in enumerate(scan_lines):
             try:
-                turn_rows.append(json.loads(line))
+                row = json.loads(line)
             except Exception:
                 continue
+            turn_rows.append(row)
+            
+            # Check gate retries
+            r_type = row.get("type")
+            r_content = str(row.get("content") or "")
+            if r_type == "SYSTEM_MESSAGE" and any(k in r_content for k in ("[Lumitome Witness Gate]", "[Lumitome Done-Gate", "[Lumitome Verdict Gate")):
+                gate_retries += 1
+                last_gate_msg_idx = len(turn_rows) - 1
+                has_subagent_after_gate = False
+            elif last_gate_msg_idx != -1:
+                # check if invoke_subagent
+                if row.get("tool") == "invoke_subagent" or (
+                    isinstance(row.get("tool_calls"), list)
+                    and any(isinstance(tc, dict) and tc.get("name") == "invoke_subagent" for tc in row["tool_calls"])
+                ):
+                    has_subagent_after_gate = True
+
+        if gate_retries >= MAX_GATE_RETRIES:
+            return {"decision": "allow"}
+
+        if payload.get("continuationActive") and not has_subagent_after_gate and last_gate_msg_idx != -1:
+            return {"decision": "allow"}
 
         last_builder_idx = -1
         last_reviewer_idx = -1
@@ -608,6 +727,28 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
                     "reason": (
                         f"[Lumitome Done-Gate ({label})] Perubahan dari 'lumi-builder' belum diaudit oleh 'lumi-reviewer'. "
                         f"Panggil 'lumi-reviewer' sesuai aturan mode {label} sebelum menyelesaikan tugas."
+                    ),
+                }
+
+            # Verdict Gate (Fail-Closed for 1-axis & 2-axis parallel)
+            fail_detected = False
+            for row in turn_rows[last_builder_idx + 1:]:
+                if row.get("type") == "SYSTEM_MESSAGE" and row.get("source") != "SYSTEM_SDK":
+                    c_text = str(row.get("content") or "")
+                    matches = VERDICT_RE.findall(c_text)
+                    for m_val in matches:
+                        if m_val.upper() == "FAIL":
+                            fail_detected = True
+
+            if fail_detected:
+                mode_key = state.get("mode", "normal")
+                label = MODES.get(mode_key, MODES["normal"])["label"]
+                return {
+                    "decision": "continue",
+                    "reason": (
+                        f"[Lumitome Verdict Gate ({label})] Reviewer melaporkan VERDICT: FAIL. "
+                        f"Perbaiki temuan melalui 'lumi-builder', jalankan ulang verifikasi, lalu audit ulang via 'lumi-reviewer' "
+                        f"(iterasi {gate_retries + 1}/{MAX_GATE_RETRIES})."
                     ),
                 }
     except Exception:

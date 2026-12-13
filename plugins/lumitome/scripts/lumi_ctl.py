@@ -108,8 +108,9 @@ MODES = {
             "Reviewer": "Gemini 4 Neon (effort Medium -> tier `flash`)",
         },
         "rigor": (
-            "Fast-path diizinkan untuk tugas kecil 1-2 file berisiko rendah (boleh langsung ke `lumi-builder`). "
-            "Spec Thinking ringkas 3-5 poin; Builder jalankan cek jalan dasar; Reviewer 1x audit cepat."
+            "Fast-path diizinkan untuk tugas kecil 1-2 file berisiko rendah (boleh langsung ke 'lumi-builder'). "
+            "Spec Thinking ringkas 3-5 poin; Builder WAJIB jalankan cek/test nyata + bukti FACT; "
+            "Reviewer WAJIB cek review-packet & jalankan verifikasi sendiri bila Witness UNRUN/STALE/FAILED."
         ),
         "review_axes": "1-axis-quick",
     },
@@ -118,20 +119,20 @@ MODES = {
         "models": {
             "lumi-thinking": "flash",
             "lumi-search": "flash_lite",
-            "lumi-builder": "flash_lite",
+            "lumi-builder": "flash",
             "lumi-reviewer": "flash",
             "agikit-design-critic": "flash",
         },
         "display_models": {
             "Thinking": "Gemini 4 Neon (effort Medium -> tier `flash`)",
             "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Builder": "Gemini 4 Hydrogen (effort High -> tier `flash_lite`, rigor tinggi)",
+            "Builder": "Gemini 4 Neon (effort Medium -> tier `flash`)",
             "Reviewer": "Gemini 4 Neon (effort High -> tier `flash`, rigor tinggi)",
         },
         "rigor": (
             "Fast-path hanya untuk edit trivial 1-file. Thinking buat spec + acceptance criteria jelas. "
-            "Builder WAJIB jalankan test/verifikasi nyata dan lampirkan bukti FACT. "
-            "Reviewer 1x audit menyeluruh (Standards + Spec + cek `git diff` & hasil test)."
+            "Builder kelas Neon ('flash') WAJIB jalankan test/verifikasi nyata dan lampirkan bukti FACT. "
+            "Reviewer WAJIB cek review-packet (Standards + Spec + git diff + Witness) & jalankan verifikasi sendiri bila Witness UNRUN/STALE/FAILED."
         ),
         "review_axes": "1-axis-full",
     },
@@ -331,6 +332,7 @@ def build_review_packet(workspace: str) -> str:
             return ""
 
     status_out = _git(["status", "--short"]) or "(clean / non-git)"
+    staged_stat = _git(["diff", "--cached", "--stat"])
     diff_stat = _git(["diff", "--stat"]) or "(no unstaged diff)"
     diff_raw = _git(["diff"])
     diff_lines = diff_raw.splitlines() if diff_raw else []
@@ -339,11 +341,14 @@ def build_review_packet(workspace: str) -> str:
     else:
         diff_body = "\n".join(diff_lines) or "(empty)"
 
+    staged_section = f"## Staged Diff (--cached --stat)\n```text\n{staged_stat}\n```\n\n" if staged_stat else ""
+
     return (
         f"# Context-Stripped Reviewer Packet\n"
         f"Workspace: `{ws}`\n\n"
         f"## Runtime Witness\n```json\n{json.dumps(witness, indent=2)}\n```\n\n"
         f"## git status --short\n```text\n{status_out}\n```\n\n"
+        f"{staged_section}"
         f"## git diff --stat\n```text\n{diff_stat}\n```\n\n"
         f"## git diff (digest / bounded)\n```diff\n{diff_body}\n```\n"
     )
@@ -422,7 +427,7 @@ def run_self_test() -> int:
         # 3. Verify all 5 modes via PreInvocation switch + role model mappings
         expected = {
             "low": ("flash", "flash_lite", "flash_lite", "flash"),
-            "normal": ("flash", "flash_lite", "flash_lite", "flash"),
+            "normal": ("flash", "flash_lite", "flash", "flash"),
             "medium": ("flash", "flash_lite", "flash", "pro"),
             "high": ("pro", "flash_lite", "flash", "pro"),
             "ultra": ("pro", "flash_lite", "inherit", "pro"),
@@ -791,6 +796,152 @@ def run_self_test() -> int:
         out_fast = generate_structural_map(str(map_ws), map_pd, skip_if_agy_fast=True)
         assert "## Layout" not in out_fast
         assert "## Boundaries" in out_fast
+
+        # Helper to load witness with correct PLUGIN_DATA override in self-test
+        def load_ws_witness(ws_path):
+            old_pd = os.environ.get("PLUGIN_DATA")
+            os.environ["PLUGIN_DATA"] = str(tmp / "plugin_data")
+            try:
+                return load_witness(ws_path)
+            finally:
+                if old_pd is not None:
+                    os.environ["PLUGIN_DATA"] = old_pd
+                else:
+                    os.environ.pop("PLUGIN_DATA", None)
+
+        # Test #17: ATTESTED forgery blocked
+        ws2 = tmp / "ws2"
+        ws2.mkdir(parents=True, exist_ok=True)
+        from lumi_hook import handle_post_tool_use, handle_stop
+        for forgery_cmd in ("rg pytest", "grep unittest", "echo pytest", "pytest || true", "pytest || :", "pytest; true", "pytest; :"):
+            call_hook({
+                "hookEventName": "PostToolUse",
+                "workspacePaths": [str(ws2)],
+                "toolCall": {"name": "run_command", "args": {"CommandLine": forgery_cmd}},
+            })
+            assert load_ws_witness(str(ws2)) is None, f"Forgery allowed for {forgery_cmd}"
+
+        # Test #18: Unconditional STALE on code vs non-code exemption & Witness Laundering
+        md_file = ws2 / "README.md"
+        py_file = ws2 / "app.py"
+        md_file.write_text("# doc", encoding="utf-8")
+        py_file.write_text("print(1)", encoding="utf-8")
+
+        # Edit README.md -> witness remains None
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "edit_file", "args": {"Path": str(md_file)}},
+        })
+        assert load_ws_witness(str(ws2)) is None
+
+        # Edit app.py -> witness becomes STALE
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "edit_file", "args": {"Path": str(py_file)}},
+        })
+        w1 = load_ws_witness(str(ws2))
+        assert w1 and w1.get("status") == "STALE", f"Expected STALE, got: {w1}"
+
+        # Run pytest with error="exit 1" -> witness becomes FAILED
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+            "error": "exit 1",
+        })
+        w2 = load_ws_witness(str(ws2))
+        assert w2 and w2.get("status") == "FAILED"
+
+        # Run python3 -m py_compile app.py (exit 0, syntax tier) -> witness REMAINS FAILED
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f"python3 -m py_compile {py_file}"}},
+        })
+        w3 = load_ws_witness(str(ws2))
+        assert w3 and w3.get("status") == "FAILED", f"Witness laundering allowed: {w3}"
+
+        # Run pytest (exit 0) -> witness becomes ATTESTED
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        })
+        w4 = load_ws_witness(str(ws2))
+        assert w4 and w4.get("status") == "ATTESTED"
+
+        # Edit app.py with error="target not found" in payload (edit error) -> witness remains ATTESTED
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws2)],
+            "toolCall": {"name": "edit_file", "args": {"Path": str(py_file)}},
+            "error": "target not found",
+        })
+        w5 = load_ws_witness(str(ws2))
+        assert w5 and w5.get("status") == "ATTESTED"
+
+        # Test #19: VERDICT: FAIL Verdict Gate & 2-axis parallel fail-closed
+        verdict_transcript = tmp / "verdict.jsonl"
+        verdict_transcript.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"}),
+                json.dumps({"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}}),
+                json.dumps({"step_index": 2, "tool": "invoke_subagent", "args": {"TypeName": "lumi-reviewer"}}),
+                json.dumps({"step_index": 3, "source": "lumi-reviewer-1", "type": "SYSTEM_MESSAGE", "content": "VERDICT: FAIL"}),
+                json.dumps({"step_index": 4, "source": "lumi-reviewer-2", "type": "SYSTEM_MESSAGE", "content": "VERDICT: PASS"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        stop_res_fail = call_hook({
+            "hookEventName": "Stop",
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "conversationId": "conv-v",
+            "transcriptPath": str(verdict_transcript),
+            "workspacePaths": [str(ws2)],
+        })
+        assert stop_res_fail.get("decision") == "continue" and "Verdict Gate" in stop_res_fail.get("reason", "")
+
+        # Test #20: Anti-Spin Cap MAX_GATE_RETRIES = 3
+        retry_base = [
+            json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"}),
+            json.dumps({"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}}),
+            json.dumps({"step_index": 2, "tool": "invoke_subagent", "args": {"TypeName": "lumi-reviewer"}}),
+            json.dumps({"step_index": 3, "source": "lumi-reviewer", "type": "SYSTEM_MESSAGE", "content": "VERDICT: FAIL"}),
+            json.dumps({"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "[Lumitome Verdict Gate (Lumitome Normal)] retry 1"}),
+            json.dumps({"step_index": 5, "type": "SYSTEM_MESSAGE", "content": "[Lumitome Verdict Gate (Lumitome Normal)] retry 2"}),
+        ]
+        retry_transcript = tmp / "retry.jsonl"
+        # (a) 2 retries -> still blocked (decision == "continue")
+        retry_transcript.write_text("\n".join(retry_base) + "\n", encoding="utf-8")
+        stop_res_2 = call_hook({
+            "hookEventName": "Stop",
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "conversationId": "conv-cap-2",
+            "transcriptPath": str(retry_transcript),
+            "workspacePaths": [str(ws2)],
+        })
+        assert stop_res_2.get("decision") == "continue", f"Expected continue at 2 retries, got: {stop_res_2}"
+
+        # (b) 3 retries -> cap reached (decision == "allow")
+        retry_transcript.write_text(
+            "\n".join(retry_base + [
+                json.dumps({"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Lumitome Verdict Gate (Lumitome Normal)] retry 3"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        stop_res_cap = call_hook({
+            "hookEventName": "Stop",
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "conversationId": "conv-cap-3",
+            "transcriptPath": str(retry_transcript),
+            "workspacePaths": [str(ws2)],
+        })
+        assert stop_res_cap.get("decision") == "allow", f"Expected allow at 3 retries, got: {stop_res_cap}"
 
     print("SELF_TEST_OK")
     return 0
