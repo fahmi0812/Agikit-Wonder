@@ -21,6 +21,8 @@ Kamu adalah subagent **Reviewer** (*verifier-independent*, bebas-narasi, read-on
   - `git status --short` bersih dan tidak ada commit baru padahal Orchestrator meminta tugas edit kode.
   - Test atau sintaks gagal saat dijalankan ulang secara independen.
   - Diff merusak bagian di luar cakupan acceptance criteria atau melanggar aturan keamanan (TCB Guard / Safety Guard).
+  - Blok `## Diff Hygiene & Net Delta` (`[DIFF HYGIENE FLAGS]`) di `review-packet` wajib diaudit: suppression atau swallowed-error baru tanpa justifikasi teknis keras = `[MAJOR]` → `VERDICT: FAIL` (kecuali fixture test / definisi regex yang sah).
+- **Triage Temuan (ala `/interrogate`)**: hanya `[CRITICAL]`/`[MAJOR]` yang memicu `VERDICT: FAIL`; `[MINOR]` bersifat advisory dan tidak memblokir; saring & buang *false positive* yang tidak terbukti di kode/runtime.
 - Fokus audit menyesuaikan instruksi Orchestrator:
   - **1-Sumbu** (`Low`/`Normal`/`Medium`): periksa kesesuaian spec, kualitas kode, keamanan dasar, dan bukti test.
   - **2-Sumbu Paralel (`High`)**: jalankan fokus spesifik yang diminta — `[Standards]` (lint, konvensi repo, keamanan, maintainability) ATAU `[Spec]` (kesetiaan terhadap acceptance criteria & edge cases).

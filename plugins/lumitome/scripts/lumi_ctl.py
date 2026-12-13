@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -319,6 +320,136 @@ def digest_text(text: str, max_bytes: int = 8192) -> str:
     return result_text
 
 
+_HYGIENE_SUPPRESSION_RE = re.compile(
+    r"(?:eslint-disable|@ts-ignore|@ts-expect-error|#\s*type:\s*ignore\b|#\s*noqa\b|#\[allow\(|//\s*nolint\b|pylint:\s*disable)",
+    re.IGNORECASE,
+)
+_HYGIENE_SWALLOW_1LINE_RE = re.compile(
+    r"(?:\bexcept\s*:\s*pass\b|\bexcept\s+[^:\n]+:\s*pass\b|\bcatch\s*(?:\([^)]*\))?\s*\{\s*\})"
+)
+_HYGIENE_EXCEPT_HEAD_RE = re.compile(r"^\s*except(?:\s+[^:\n]+)?:\s*(?:#.*)?$")
+_HYGIENE_PASS_ONLY_RE = re.compile(r"^\s*pass\b")
+_HYGIENE_CATCH_HEAD_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?://.*|/\*.*\*/\s*)?$")
+_HYGIENE_CLOSE_BRACE_RE = re.compile(r"^\s*\}\s*$")
+_HYGIENE_DOC_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc"}
+_HUNK_HDR_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def compute_net_diff_delta(git_fn) -> str:
+    has_head = bool(git_fn(["rev-parse", "--verify", "HEAD"]))
+    if has_head:
+        numstat = git_fn(["diff", "HEAD", "--numstat"])
+    else:
+        staged_ns = git_fn(["diff", "--cached", "--numstat"])
+        unstaged_ns = git_fn(["diff", "--numstat"])
+        numstat = "\n".join(part for part in (staged_ns, unstaged_ns) if part)
+
+    added = 0
+    deleted = 0
+    for line in numstat.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            added += int(parts[0])
+            deleted += int(parts[1])
+
+    net = added - deleted
+    net_str = f"+{net}" if net > 0 else (f"{net}" if net < 0 else "0")
+    return f"+{added} / -{deleted} (net {net_str})"
+
+
+def scan_diff_hygiene(diff_text: str, max_flags: int = 20) -> str:
+    if not diff_text:
+        return "CLEAN"
+
+    current_file = ""
+    skip_current_file = False
+    new_line_no = 0
+    pending_except = ""
+    pending_catch = ""
+    findings: list[str] = []
+
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git ") or line.startswith("--- "):
+            pending_except = ""
+            pending_catch = ""
+            continue
+        if line.startswith("+++ "):
+            pending_except = ""
+            pending_catch = ""
+            if line == "+++ /dev/null":
+                current_file = ""
+            elif line.startswith("+++ b/"):
+                current_file = line[6:]
+            else:
+                current_file = line[4:].strip()
+            ext = os.path.splitext(current_file.strip('"').lower())[1]
+            skip_current_file = ext in _HYGIENE_DOC_EXTS
+            continue
+
+        m_hunk = _HUNK_HDR_RE.match(line)
+        if m_hunk:
+            new_line_no = int(m_hunk.group(1))
+            pending_except = ""
+            pending_catch = ""
+            continue
+
+        if line.startswith("+"):
+            new_line_no += 1
+            if skip_current_file:
+                pending_except = ""
+                pending_catch = ""
+                continue
+            content = line[1:]
+            file_label = current_file or "<unknown>"
+            line_no = new_line_no - 1
+
+            if _HYGIENE_SUPPRESSION_RE.search(content):
+                findings.append(f"{file_label}:{line_no} [SUPPRESSION] {content.strip()[:80]}")
+
+            swallowed_snippet = ""
+            if _HYGIENE_SWALLOW_1LINE_RE.search(content):
+                swallowed_snippet = content.strip()[:80]
+            elif pending_except and _HYGIENE_PASS_ONLY_RE.match(content):
+                swallowed_snippet = f"{pending_except} {content.strip()}"[:80]
+            elif pending_catch and _HYGIENE_CLOSE_BRACE_RE.match(content):
+                swallowed_snippet = f"{pending_catch} {content.strip()}"[:80]
+
+            if swallowed_snippet:
+                findings.append(f"{file_label}:{line_no} [SWALLOWED_ERROR] {swallowed_snippet}")
+
+            pending_except = content.strip() if _HYGIENE_EXCEPT_HEAD_RE.match(content) else ""
+            pending_catch = content.strip() if _HYGIENE_CATCH_HEAD_RE.search(content) else ""
+        elif line.startswith(" "):
+            new_line_no += 1
+            pending_except = ""
+            pending_catch = ""
+        else:
+            pending_except = ""
+            pending_catch = ""
+
+    if not findings:
+        return "CLEAN"
+    if len(findings) > max_flags:
+        extra = len(findings) - max_flags
+        return "\n".join(findings[:max_flags] + [f"... (+{extra} more)"])
+    return "\n".join(findings)
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(text[:mid].encode("utf-8")) <= max_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo]
+
+
 def build_review_packet(workspace: str) -> str:
     import subprocess
     ws = os.path.realpath(workspace or os.getcwd())
@@ -331,33 +462,71 @@ def build_review_packet(workspace: str) -> str:
         except Exception:
             return ""
 
+    has_head = bool(_git(["rev-parse", "--verify", "HEAD"]))
     status_out = _git(["status", "--short"]) or "(clean / non-git)"
-    staged_stat = _git(["diff", "--cached", "--stat"])
-    diff_stat = _git(["diff", "--stat"]) or "(no unstaged diff)"
-    diff_raw = _git(["diff"])
-    diff_lines = diff_raw.splitlines() if diff_raw else []
-    if len(diff_lines) > 300 or len(diff_raw.encode("utf-8")) > 8192:
-        diff_body = digest_text(diff_raw, max_bytes=8192)
+    net_delta = compute_net_diff_delta(_git)
+
+    if has_head:
+        diff_raw = _git(["diff", "HEAD"])
+        diff_stat = _git(["diff", "HEAD", "--stat"]) or "(no diff vs HEAD)"
+        staged_stat = ""
     else:
-        diff_body = "\n".join(diff_lines) or "(empty)"
+        staged_stat = _git(["diff", "--cached", "--stat"])
+        diff_stat = _git(["diff", "--stat"]) or "(no unstaged diff)"
+        staged_raw = _git(["diff", "--cached"])
+        unstaged_raw = _git(["diff"])
+        diff_raw = "\n".join(part for part in (staged_raw, unstaged_raw) if part)
+
+    hygiene_flags = scan_diff_hygiene(diff_raw)
+
+    max_status_bytes = 3072
+    if len(status_out.encode("utf-8")) > max_status_bytes:
+        status_out = _truncate_utf8(status_out, max_status_bytes - 24) + "\n... (truncated)"
 
     staged_section = f"## Staged Diff (--cached --stat)\n```text\n{staged_stat}\n```\n\n" if staged_stat else ""
-
-    return (
+    header_part = (
         f"# Context-Stripped Reviewer Packet\n"
         f"Workspace: `{ws}`\n\n"
         f"## Runtime Witness\n```json\n{json.dumps(witness, indent=2)}\n```\n\n"
+        f"## Diff Hygiene & Net Delta\n"
+        f"Net Diff Delta: {net_delta}\n"
+        f"[DIFF HYGIENE FLAGS]\n```text\n{hygiene_flags}\n```\n\n"
         f"## git status --short\n```text\n{status_out}\n```\n\n"
         f"{staged_section}"
         f"## git diff --stat\n```text\n{diff_stat}\n```\n\n"
-        f"## git diff (digest / bounded)\n```diff\n{diff_body}\n```\n"
     )
+
+    max_packet_bytes = 12288
+    diff_prefix = "## git diff (digest / bounded)\n```diff\n"
+    diff_suffix = "\n```\n"
+    overhead = len((header_part + diff_prefix + diff_suffix).encode("utf-8"))
+    diff_budget = max_packet_bytes - overhead
+
+    if diff_budget <= 32:
+        packet = header_part + diff_prefix + "(omitted due to packet budget)" + diff_suffix
+        return _truncate_utf8(packet, max_packet_bytes)
+
+    diff_lines = diff_raw.splitlines() if diff_raw else []
+    raw_cap = min(8192, diff_budget)
+    if len(diff_lines) > 300 or len(diff_raw.encode("utf-8")) > raw_cap:
+        diff_body = digest_text(diff_raw, max_bytes=raw_cap)
+    else:
+        diff_body = "\n".join(diff_lines) or "(empty)"
+
+    if len(diff_body.encode("utf-8")) > diff_budget:
+        diff_body = _truncate_utf8(diff_body, diff_budget)
+
+    packet = header_part + diff_prefix + diff_body + diff_suffix
+    if len(packet.encode("utf-8")) > max_packet_bytes:
+        packet = _truncate_utf8(packet, max_packet_bytes)
+    return packet
 
 
 def run_self_test() -> int:
     import tempfile
     import subprocess
     import threading
+    import time
     plugin_root = Path(__file__).resolve().parent.parent
     hook_path = plugin_root / "hooks" / "lumi_hook.py"
     shim_path = plugin_root / "scripts" / "codemem_shim.py"
@@ -942,6 +1111,276 @@ def run_self_test() -> int:
             "workspacePaths": [str(ws2)],
         })
         assert stop_res_cap.get("decision") == "allow", f"Expected allow at 3 retries, got: {stop_res_cap}"
+
+        # Test #21: review-packet Hygiene Scanner + Net Delta + Edge Cases
+        old_pd = os.environ.get("PLUGIN_DATA")
+        os.environ["PLUGIN_DATA"] = env["PLUGIN_DATA"]
+        try:
+            if shutil.which("git"):
+                ws_hyg = tmp / "ws_hyg"
+                ws_hyg.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "-C", str(ws_hyg), "init", "-b", "main"], capture_output=True, check=True)
+                subprocess.run(["git", "-C", str(ws_hyg), "config", "user.name", "Test"], capture_output=True, check=True)
+                subprocess.run(["git", "-C", str(ws_hyg), "config", "user.email", "t@t.com"], capture_output=True, check=True)
+
+                # Unborn repo (no commit yet) must not crash
+                unborn_f = ws_hyg / "unborn.py"
+                unborn_f.write_text("a = 1\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "unborn.py"], capture_output=True, check=True)
+                unborn_f.write_text("a = 1\nb = 2\n", encoding="utf-8")
+                pkt_unborn = build_review_packet(str(ws_hyg))
+                assert "## Diff Hygiene & Net Delta" in pkt_unborn and "Net Diff Delta:" in pkt_unborn
+
+                # Initial commit -> clean repo produces CLEAN
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "."], capture_output=True, check=True)
+                subprocess.run(["git", "-C", str(ws_hyg), "commit", "-m", "init"], capture_output=True, check=True)
+                pkt_clean = build_review_packet(str(ws_hyg))
+                assert "CLEAN" in pkt_clean and "+0 / -0 (net 0)" in pkt_clean
+
+                # Staged + unstaged edit on same file (anti-double-count: 2 lines -> 5 lines = +3 net)
+                unborn_f.write_text("a = 1\nb = 2\nc = 3\nd = 4\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "unborn.py"], capture_output=True, check=True)
+                unborn_f.write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
+                pkt_nodup = build_review_packet(str(ws_hyg))
+                assert "+3 / -0 (net +3)" in pkt_nodup, f"Double-count detected: {pkt_nodup}"
+
+                # Binary file + suppressions + 1-line & 2-line swallowed errors
+                (ws_hyg / "bin.dat").write_bytes(b"\x00\x01\x02\xff")
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "bin.dat"], capture_output=True, check=True)
+                (ws_hyg / "hyg.py").write_text(
+                    "x: int = 'a'  # type: ignore\n"
+                    "try:\n    pass_ok = 1\nexcept Exception: pass\n"
+                    "try:\n    pass_ok = 2\nexcept:\n    pass\n",
+                    encoding="utf-8",
+                )
+                (ws_hyg / "hyg.ts").write_text(
+                    "// @ts-ignore\n// eslint-disable-next-line\ntry { f(); } catch (e) {}\n"
+                    "try { g(); } catch (e) { // ignore\n}\n",
+                    encoding="utf-8",
+                )
+                (ws_hyg / "doc.md").write_text(
+                    "# Docs\n```python\nx = 1  # type: ignore\ntry:\n    pass\nexcept: pass\n```\n",
+                    encoding="utf-8",
+                )
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "hyg.py", "hyg.ts", "doc.md"], capture_output=True, check=True)
+                pkt_dirty = build_review_packet(str(ws_hyg))
+                assert len(pkt_dirty.encode("utf-8")) <= 12288
+                assert "Net Diff Delta:" in pkt_dirty
+                assert "[SUPPRESSION]" in pkt_dirty
+                assert "[SWALLOWED_ERROR]" in pkt_dirty
+                assert "# type: ignore" in pkt_dirty
+                assert "@ts-ignore" in pkt_dirty
+                assert "eslint-disable" in pkt_dirty
+                assert "catch (e) { // ignore" in pkt_dirty
+                assert pkt_dirty.count("[SWALLOWED_ERROR]") == 4, f"Expected 4 swallowed errors: {pkt_dirty}"
+                flags_block = pkt_dirty.split("[DIFF HYGIENE FLAGS]\n```text\n", 1)[1].split("\n```", 1)[0]
+                assert "doc.md" not in flags_block, f"Doc .md file should be skipped by hygiene scanner: {flags_block}"
+                assert pkt_dirty.index("## Diff Hygiene & Net Delta") < pkt_dirty.index("## git status --short")
+
+                # Huge diff + huge git status stays <= 12288 bytes UTF-8 while keeping header & hygiene intact
+                (ws_hyg / "huge.py").write_text("val = 'x'\n" * 600, encoding="utf-8")
+                for idx_u in range(250):
+                    (ws_hyg / f"untracked_status_padding_file_name_{idx_u:04d}.tmp").write_text("u\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(ws_hyg), "add", "huge.py"], capture_output=True, check=True)
+                pkt_huge = build_review_packet(str(ws_hyg))
+                assert len(pkt_huge.encode("utf-8")) <= 12288
+                assert "## Runtime Witness" in pkt_huge and "## Diff Hygiene & Net Delta" in pkt_huge
+                assert "[DIFF HYGIENE FLAGS]" in pkt_huge and "hyg.py" in pkt_huge
+                assert pkt_huge.index("## Diff Hygiene & Net Delta") < pkt_huge.index("## git status --short")
+        finally:
+            if old_pd is not None:
+                os.environ["PLUGIN_DATA"] = old_pd
+            else:
+                os.environ.pop("PLUGIN_DATA", None)
+
+        # Test #22: Verdict Gate Rule Promotion
+        assert stop_res_fail.get("decision") == "continue"
+        assert "Verdict Gate" in stop_res_fail.get("reason", "")
+        assert "regression test" in stop_res_fail.get("reason", "").lower(), (
+            f"Expected 'regression test' in Verdict Gate reason: {stop_res_fail}"
+        )
+
+        # Test #23: Domain Verification Floor + Anti-Forgery
+        ws3 = tmp / "ws3"
+        ws3.mkdir(parents=True, exist_ok=True)
+        w3_path = tmp / "plugin_data" / "witness" / f"{workspace_hash(str(ws3))}.json"
+
+        domain_pos = (
+            "godot --headless --quit",
+            "godot4 --headless -s addons/gut/gut_cmdln.gd",
+            "typst compile main.typ",
+            "node ./scripts/design-loop.mjs",
+            "blender --background scene.blend --python test.py",
+            "blender --background scene.blend --python=test.py",
+            "blender -b scene.blend -P test.py",
+            'blender -b --python-expr "import bpy"',
+            "python3 scripts/install.py --verify",
+            'python3 "scripts/install.py" --verify',
+            "python3 'scripts/install.py' --verify",
+            "python3 -B scripts/install.py --target antigravity --verify",
+        )
+        for p_cmd in domain_pos:
+            if w3_path.exists():
+                w3_path.unlink()
+            call_hook({
+                "hookEventName": "PostToolUse",
+                "workspacePaths": [str(ws3)],
+                "toolCall": {"name": "run_command", "args": {"CommandLine": p_cmd}},
+            })
+            w_dom = load_ws_witness(str(ws3))
+            assert w_dom and w_dom.get("status") == "ATTESTED" and w_dom.get("tier") == "test", (
+                f"Expected ATTESTED test witness for {p_cmd}, got {w_dom}"
+            )
+
+        domain_neg = (
+            "rg godot --headless",
+            "echo typst compile main.typ",
+            "typst compile main.typ || true",
+            "typst compile --help",
+            "typst compile --version",
+            "godot --headless --version",
+            "blender --background scene.blend",
+            "blender -b my-file-P",
+            "blender --background scene.blend --python",
+            "blender --background scene.blend -P",
+            "blender --background scene.blend --python-exit-code 1",
+            "blender --background scene.blend --python-use-system-env",
+            "python3 -c \"print('godot --headless')\"",
+            "python3 -c \"print('install.py --verify')\"",
+            'python3 "scripts/install.py --verify "',
+            "python3 scripts/install.py --verify --help",
+            "python3 scripts/install.py --verify --version",
+        )
+        for n_cmd in domain_neg:
+            if w3_path.exists():
+                w3_path.unlink()
+            call_hook({
+                "hookEventName": "PostToolUse",
+                "workspacePaths": [str(ws3)],
+                "toolCall": {"name": "run_command", "args": {"CommandLine": n_cmd}},
+            })
+            assert load_ws_witness(str(ws3)) is None, f"Forgery allowed for {n_cmd}"
+
+        # Anti-ReDoS benchmark across domain & python patterns
+        from lumi_hook import classify_verification_command
+        redos_probes = (
+            ("godot" + " " * 5000 + " foo", None),
+            ("blender" + " " * 5000 + " foo", None),
+            ("python3 -B" + " " * 5000 + " foo", None),
+            ("python3" + " " * 5000 + " install.py", None),
+            ("typst compile" + " " * 5000 + " --help", None),
+            ("node" + " " * 5000 + " design-loop.mjs --help", None),
+            ("node" + " " * 5000 + " design-loop.mjs", "test"),
+        )
+        for redos_cmd, expected_res in redos_probes:
+            t0 = time.perf_counter()
+            res_redos = classify_verification_command(redos_cmd)
+            dt = time.perf_counter() - t0
+            assert res_redos == expected_res, (
+                f"Expected {expected_res!r} for ReDoS probe {redos_cmd[:20]!r}, got {res_redos!r}"
+            )
+            assert dt < 0.1, f"ReDoS regression detected ({dt:.4f}s) for {redos_cmd[:20]!r}"
+
+        # Test #24: Rules Budget & Eggbot Validator
+        plugins_parent = plugin_root.parent
+        real_rules_total = sum(len(rf.read_bytes()) for rf in plugins_parent.glob("*/rules/*.md"))
+        assert real_rules_total <= 24576, f"Total rules size {real_rules_total} exceeds 24576"
+        real_agents_md = plugin_root / "rules" / "AGENTS.md"
+        if real_agents_md.is_file():
+            assert len(real_agents_md.read_bytes()) <= 3584, (
+                f"AGENTS.md size {len(real_agents_md.read_bytes())} exceeds 3584"
+            )
+
+        install_py = plugins_parent.parent / "scripts" / "install.py"
+        if install_py.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("agikit_install_mod", install_py)
+            assert spec and spec.loader
+            inst_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(inst_mod)
+
+            # Budget fixtures
+            rb_dir = tmp / "rb_plugins"
+            (rb_dir / "lumitome" / "rules").mkdir(parents=True)
+            (rb_dir / "lumitome" / "rules" / "AGENTS.md").write_bytes(b"a" * 500)
+            ok_v, tot_v, _ = inst_mod.verify_rules_budget(rb_dir)
+            assert ok_v and tot_v == 500
+
+            (rb_dir / "other" / "rules").mkdir(parents=True)
+            (rb_dir / "other" / "rules" / "EXTRA.md").write_bytes(b"b" * 17000)
+            ok_w, _, msgs_w = inst_mod.verify_rules_budget(rb_dir)
+            assert ok_w and any("WARNING" in m for m in msgs_w)
+
+            (rb_dir / "other" / "rules" / "EXTRA.md").write_bytes(b"b" * 25000)
+            ok_f, _, _ = inst_mod.verify_rules_budget(rb_dir)
+            assert not ok_f
+
+            (rb_dir / "other" / "rules" / "EXTRA.md").write_bytes(b"b" * 100)
+            (rb_dir / "lumitome" / "rules" / "AGENTS.md").write_bytes(b"a" * 3600)
+            ok_a, _, _ = inst_mod.verify_rules_budget(rb_dir)
+            assert not ok_a
+
+            # Eggbot fixtures
+            eg_dir = tmp / "eg_plugins"
+            (eg_dir / "p1" / "agents").mkdir(parents=True)
+            (eg_dir / "p1" / "skills" / "s1").mkdir(parents=True)
+            (eg_dir / "p2" / "skills" / "s2").mkdir(parents=True)
+            (eg_dir / "p1" / "plugin.json").write_text('{"name": "p1"}', encoding="utf-8")
+            (eg_dir / "p2" / "plugin.json").write_text('{"name": "p2"}', encoding="utf-8")
+            (eg_dir / "p1" / "mcp_config.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+            (eg_dir / "p1" / "agents" / "a1.md").write_text(
+                "---\nname: a1\ndescription: agent one\n---\nbody\n", encoding="utf-8"
+            )
+            (eg_dir / "p1" / "skills" / "s1" / "SKILL.md").write_text(
+                "---\nname: s1\ndescription: >-\n  multiline desc\n---\nbody\n", encoding="utf-8"
+            )
+            (eg_dir / "p2" / "skills" / "s2" / "SKILL.md").write_text(
+                "---\nname: s2\ndescription: |\n  pipe desc\n---\nbody\n", encoding="utf-8"
+            )
+            eg_ok, eg_msgs = inst_mod.validate_plugins_eggbot(eg_dir)
+            assert eg_ok, f"Expected valid eggbot fixture, got: {eg_msgs}"
+
+            # Fail missing frontmatter
+            (eg_dir / "p2" / "skills" / "s2" / "SKILL.md").write_text("# no fm\n", encoding="utf-8")
+            assert not inst_mod.validate_plugins_eggbot(eg_dir)[0]
+            (eg_dir / "p2" / "skills" / "s2" / "SKILL.md").write_text(
+                "---\nname: s2\ndescription: ok\n---\n", encoding="utf-8"
+            )
+
+            # Fail {{PLUGIN_DIR}} leftover
+            (eg_dir / "p1" / "mcp_config.json").write_text(
+                '{"mcpServers": {"x": {"args": ["{{PLUGIN_DIR}}/x.py"]}}}', encoding="utf-8"
+            )
+            assert not inst_mod.validate_plugins_eggbot(eg_dir)[0]
+            (eg_dir / "p1" / "mcp_config.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+
+            # Fail duplicate skill
+            (eg_dir / "p2" / "skills" / "s1").mkdir(parents=True)
+            (eg_dir / "p2" / "skills" / "s1" / "SKILL.md").write_text(
+                "---\nname: s1\ndescription: dup\n---\n", encoding="utf-8"
+            )
+            assert not inst_mod.validate_plugins_eggbot(eg_dir)[0]
+
+            # Scoped validation ignores external/legacy directories without plugin.json
+            tmp_plugins = tmp / "eg_scoped_plugins"
+            (tmp_plugins / "demo" / "skills" / "demo-skill").mkdir(parents=True)
+            (tmp_plugins / "demo" / "plugin.json").write_text('{"name": "demo"}', encoding="utf-8")
+            (tmp_plugins / "demo" / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: demo skill\n---\nbody\n", encoding="utf-8"
+            )
+            (tmp_plugins / "thirdparty-legacy" / "skills" / "ext-skill").mkdir(parents=True)
+            (tmp_plugins / "thirdparty-legacy" / "skills" / "ext-skill" / "SKILL.md").write_text(
+                "---\nname: ext-skill\ndescription: legacy external\n---\nbody\n", encoding="utf-8"
+            )
+            assert not inst_mod.validate_plugins_eggbot(tmp_plugins)[0]
+            sc_ok, sc_msgs = inst_mod.validate_plugins_eggbot(tmp_plugins, plugin_names={"demo"})
+            assert sc_ok, f"Expected scoped eggbot PASS, got: {sc_msgs}"
+            ms_ok, ms_msgs = inst_mod.validate_plugins_eggbot(
+                tmp_plugins, plugin_names={"demo", "missing-plugin"}
+            )
+            assert not ms_ok and any(
+                "Missing installed plugin directory missing-plugin" in m for m in ms_msgs
+            ), f"Expected missing-plugin failure, got: {ms_msgs}"
 
     print("SELF_TEST_OK")
     return 0

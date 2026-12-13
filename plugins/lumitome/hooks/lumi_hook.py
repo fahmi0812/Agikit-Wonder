@@ -65,11 +65,16 @@ TEST_CMD_PATTERNS = [
     re.compile(r"^(?:pytest|vitest|jest|mocha|mypy|ruff|eslint|tsc|phpunit|rspec)\b", re.IGNORECASE),
     re.compile(r"^(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|lint|validate|check|build))\b", re.IGNORECASE),
     re.compile(r"^(?:cargo|go)\s+(?:test|check|vet|clippy)\b", re.IGNORECASE),
-    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:-m\s+(?:pytest|unittest|mypy|ruff)\b|.*(?:lumi_ctl\.py|skill_router\.py)\s+--self-test\b|.*\btest\w*\.py\b)", re.IGNORECASE),
+    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:-m\s+(?:pytest|unittest|mypy|ruff)\b|(?:[^\s].*?)?(?:lumi_ctl\.py|skill_router\.py)\s+--self-test\b|(?:[^\s].*?)?\btest\w*\.py\b)", re.IGNORECASE),
     re.compile(r"^(?:node(?:\.exe)?)\s+--test\b", re.IGNORECASE),
     re.compile(r"^(?:deno|flutter|swift|dotnet)\s+(?:test|build)\b", re.IGNORECASE),
     re.compile(r"^(?:\.?[\\/]?mvnw(?:\.cmd)?|mvn|\.?[\\/]?gradlew(?:\.bat)?|gradle)\s+(?:test|check)\b", re.IGNORECASE),
     re.compile(r"^make\s+(?:-C\s+\S+\s+)?(?:test|check|lint|build)\b", re.IGNORECASE),
+    re.compile(r"^(?:[^\s;&|]+[\\/])?godot(?:[\w.-]*)(?:\.exe)?\s(?!.*(?:--version|--help)(?=\s|$))(?:.*--headless(?=\s|$)|.*(?:gdunit|gut_cmdln|\bgut\b))", re.IGNORECASE),
+    re.compile(r"^(?:[^\s;&|]+[\\/])?typst(?:\.exe)?\s+compile(?=\s)(?!.*(?:--version|--help)(?=\s|$))", re.IGNORECASE),
+    re.compile(r"^(?:(?:node|bun|deno)(?:\.exe)?\s+)?[\"']?(?:[^\s\"';&|]+[\\/])?design-(?:loop|snapshot)\.mjs[\"']?(?!.*(?:--help|--version)(?=\s|$))(?:\s|$)", re.IGNORECASE),
+    re.compile(r"^(?:[^\s;&|]+[\\/])?blender(?:\.exe)?(?=\s)(?!.*(?:--version|--help)(?=\s|$))(?=.*\s(?:-b|--background)(?=\s|$)).*\s(?:--python(?:-expr)?|-P)(?:\s+\S|=\S)", re.IGNORECASE),
+    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:(?:[^\s\"';&|]+[\\/])?install\.py|\"(?:[^\s\"';&|]+[\\/])?install\.py\"|'(?:[^\s\"';&|]+[\\/])?install\.py')(?=\s)(?!.*(?:--help|--version)(?=\s|$)).*--verify(?=\s|$)", re.IGNORECASE),
 ]
 
 SYNTAX_CMD_PATTERNS = [
@@ -344,7 +349,7 @@ def is_readonly_shell_command(cmd: str) -> bool:
     if ">" in stripped:
         return False
 
-    segments = re.split(r"\s*(?:&&|\|\||;|\|)\s*", stripped)
+    segments = re.split(r"(?:&&|\|\||;|\|)", stripped)
     for seg in segments:
         seg = seg.strip()
         if not seg:
@@ -501,7 +506,7 @@ def classify_verification_command(cmd: str) -> str | None:
         if not re.search(r"\blumi_ctl\.py\s+--self-test\b", s):
             return None
 
-    raw_segments = re.split(r"\s*(?:&&|\|\||;)\s*", s)
+    raw_segments = re.split(r"(?:&&|\|\||;)", s)
     has_test = False
     has_syntax = False
 
@@ -747,7 +752,8 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
                     "decision": "continue",
                     "reason": (
                         f"[Lumitome Verdict Gate ({label})] Reviewer melaporkan VERDICT: FAIL. "
-                        f"Perbaiki temuan melalui 'lumi-builder', jalankan ulang verifikasi, lalu audit ulang via 'lumi-reviewer' "
+                        f"Perbaiki temuan melalui 'lumi-builder' (wajib sertakan regression test untuk mencegah bug berulang), "
+                        f"jalankan ulang verifikasi, lalu audit ulang via 'lumi-reviewer' "
                         f"(iterasi {gate_retries + 1}/{MAX_GATE_RETRIES})."
                     ),
                 }

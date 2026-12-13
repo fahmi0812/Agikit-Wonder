@@ -6,6 +6,7 @@ Handles plugin copying, mcp_config.json placeholder replacement, binary download
 """
 
 import os
+import re
 import sys
 import shutil
 import json
@@ -13,6 +14,204 @@ import urllib.request
 import platform
 import subprocess
 from pathlib import Path
+from typing import Iterable, Optional
+
+RULES_WARN_BYTES = 16384
+RULES_FAIL_BYTES = 24576
+AGENTS_MD_MAX_BYTES = 3584
+
+_PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
+
+
+def verify_rules_budget(plugins_dir: Path) -> tuple[bool, int, list[str]]:
+    plugins_dir = Path(plugins_dir)
+    ok = True
+    total = 0
+    messages: list[str] = []
+
+    if plugins_dir.is_dir():
+        for rf in sorted(plugins_dir.glob("*/rules/*.md")):
+            size = len(rf.read_bytes())
+            total += size
+            rel = rf.relative_to(plugins_dir).as_posix()
+            messages.append(f"Rule {rel}: {size} bytes")
+
+        agents_md = plugins_dir / "lumitome" / "rules" / "AGENTS.md"
+        if agents_md.is_file():
+            agents_size = len(agents_md.read_bytes())
+            if agents_size > AGENTS_MD_MAX_BYTES:
+                ok = False
+                messages.append(
+                    f"FAIL: lumitome/rules/AGENTS.md ({agents_size} bytes) exceeds {AGENTS_MD_MAX_BYTES} bytes"
+                )
+
+    messages.append(f"Rules budget total: {total} / {RULES_FAIL_BYTES} bytes")
+    if total > RULES_FAIL_BYTES:
+        ok = False
+        messages.append(f"FAIL: Total rules ({total} bytes) exceeds {RULES_FAIL_BYTES} bytes")
+    elif total > RULES_WARN_BYTES:
+        messages.append(f"WARNING: Total rules ({total} bytes) exceeds {RULES_WARN_BYTES} bytes")
+
+    return ok, total, messages
+
+
+def _parse_frontmatter(raw_text: str) -> dict[str, str] | None:
+    text = raw_text.lstrip("\ufeff")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    end_idx = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end_idx = i
+            break
+    if end_idx is None:
+        return None
+
+    fm_lines = lines[1:end_idx]
+    fields: dict[str, str] = {}
+    idx = 0
+    while idx < len(fm_lines):
+        line = fm_lines[idx]
+        if not line.strip() or line.lstrip().startswith("#"):
+            idx += 1
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line)
+        if not m:
+            idx += 1
+            continue
+        key = m.group(1)
+        val_raw = m.group(2).strip()
+        if re.match(r"^[|>][+-]?\d*$", val_raw) or val_raw == "":
+            block_lines: list[str] = []
+            j = idx + 1
+            while j < len(fm_lines):
+                nxt = fm_lines[j]
+                if not nxt.strip():
+                    block_lines.append("")
+                    j += 1
+                    continue
+                if nxt[0] in (" ", "\t"):
+                    block_lines.append(nxt.strip())
+                    j += 1
+                else:
+                    break
+            fields[key] = " ".join(part for part in block_lines if part).strip()
+            idx = j
+        else:
+            if len(val_raw) >= 2 and (
+                (val_raw[0] == '"' and val_raw[-1] == '"') or (val_raw[0] == "'" and val_raw[-1] == "'")
+            ):
+                val_raw = val_raw[1:-1]
+            fields[key] = val_raw.strip()
+            idx += 1
+    return fields
+
+
+def validate_plugins_eggbot(
+    plugins_dir: Path, plugin_names: Optional[Iterable[str]] = None
+) -> tuple[bool, list[str]]:
+    plugins_dir = Path(plugins_dir)
+    ok = True
+    messages: list[str] = []
+    skills_seen: dict[str, str] = {}
+    plugin_count = 0
+    skill_count = 0
+
+    if not plugins_dir.is_dir():
+        return False, [f"FAIL: plugins directory not found: {plugins_dir}"]
+
+    candidate_dirs: list[Path] = []
+    if plugin_names is not None:
+        for name in sorted(set(plugin_names)):
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                ok = False
+                messages.append(f"FAIL: Missing installed plugin directory {name}")
+                continue
+            p = plugins_dir / name
+            if not p.is_dir():
+                ok = False
+                messages.append(f"FAIL: Missing installed plugin directory {name}")
+            else:
+                candidate_dirs.append(p)
+    else:
+        for p in sorted(plugins_dir.iterdir()):
+            if not p.is_dir() or p.name.startswith(".") or p.name == "__pycache__":
+                continue
+            has_marker = any(
+                [
+                    (p / "plugin.json").exists(),
+                    (p / "skills").is_dir(),
+                    (p / "agents").is_dir(),
+                    (p / "hooks").is_dir(),
+                    (p / "hooks.json").exists(),
+                    (p / "mcp_config.json").exists(),
+                ]
+            )
+            if has_marker:
+                candidate_dirs.append(p)
+
+    for p in candidate_dirs:
+        plugin_count += 1
+
+        pj = p / "plugin.json"
+        if not pj.is_file():
+            ok = False
+            messages.append(f"FAIL: Missing plugin.json in {p.name}")
+        else:
+            try:
+                pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
+                if not isinstance(pdata, dict) or not str(pdata.get("name") or "").strip():
+                    ok = False
+                    messages.append(f"FAIL: plugin.json missing non-empty 'name' in {p.name}")
+            except Exception as exc:
+                ok = False
+                messages.append(f"FAIL: Invalid JSON in {p.name}/plugin.json: {exc}")
+
+        for cfg_path in (p / "hooks.json", p / "hooks" / "hooks.json", p / "mcp_config.json"):
+            if cfg_path.is_file():
+                rel_cfg = cfg_path.relative_to(plugins_dir).as_posix()
+                try:
+                    raw_cfg = cfg_path.read_text(encoding="utf-8-sig")
+                    json.loads(raw_cfg)
+                    m_ph = _PLACEHOLDER_RE.search(raw_cfg)
+                    if m_ph:
+                        ok = False
+                        messages.append(f"FAIL: Unresolved placeholder {m_ph.group(0)} in {rel_cfg}")
+                except Exception as exc:
+                    ok = False
+                    messages.append(f"FAIL: Invalid JSON in {rel_cfg}: {exc}")
+
+        agents_dir = p / "agents"
+        if agents_dir.is_dir():
+            for agent_md in sorted(agents_dir.glob("*.md")):
+                rel_a = agent_md.relative_to(plugins_dir).as_posix()
+                fm = _parse_frontmatter(agent_md.read_text(encoding="utf-8-sig", errors="replace"))
+                if not fm or not fm.get("name", "").strip() or not fm.get("description", "").strip():
+                    ok = False
+                    messages.append(f"FAIL: Missing/invalid frontmatter (name/description) in {rel_a}")
+
+        skills_dir = p / "skills"
+        if skills_dir.is_dir():
+            for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+                skill_count += 1
+                skill_name = skill_md.parent.name
+                rel_s = skill_md.relative_to(plugins_dir).as_posix()
+                if skill_name in skills_seen:
+                    ok = False
+                    messages.append(
+                        f"FAIL: Duplicate skill '{skill_name}' in '{p.name}' and '{skills_seen[skill_name]}'"
+                    )
+                else:
+                    skills_seen[skill_name] = p.name
+                fm = _parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
+                if not fm or not fm.get("name", "").strip() or not fm.get("description", "").strip():
+                    ok = False
+                    messages.append(f"FAIL: Missing/invalid frontmatter (name/description) in {rel_s}")
+
+    status = "PASS" if ok else "FAIL"
+    messages.append(f"Dr. Eggbot validator: {status} ({plugin_count} plugins, {skill_count} skills)")
+    return ok, messages
 
 def resolve_python_cmd():
     return Path(sys.executable).as_posix()
@@ -182,10 +381,12 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
     home_posix = home.as_posix()
     py_exec = resolve_python_cmd() # py_exec string
 
+    installed_plugin_names: list[str] = []
     print(f"Installing plugins to Antigravity config dir: {target_plugins_dir}")
     if plugins_src.exists():
-        for p in plugins_src.iterdir():
-            if p.is_dir():
+        for p in sorted(plugins_src.iterdir()):
+            if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__":
+                installed_plugin_names.append(p.name)
                 dest_plugin = target_plugins_dir / p.name
                 if dest_plugin.exists():
                     try:
@@ -276,11 +477,30 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                         print(f"Warning: Failed to process hooks.json for {p.name}: {e}")
 
     if verify:
+        verify_ok = True
         lumitome_ctl = home / ".gemini" / "config" / "plugins" / "lumitome" / "scripts" / "lumi_ctl.py"
         if lumitome_ctl.exists():
             print("Running lumitome self-test...")
-            subprocess.run([sys.executable, "-B", str(lumitome_ctl), "--self-test"], check=False)
-        
+            st_res = subprocess.run([sys.executable, "-B", str(lumitome_ctl), "--self-test"], check=False)
+            if st_res.returncode != 0:
+                print(f"FAIL: lumi_ctl.py --self-test exited with {st_res.returncode}")
+                verify_ok = False
+
+        print("Checking global Antigravity rules budget across all installed plugins...")
+        budget_ok, _, budget_msgs = verify_rules_budget(target_plugins_dir)
+        for msg in budget_msgs:
+            print(msg)
+        if not budget_ok:
+            verify_ok = False
+
+        eggbot_ok, eggbot_msgs = validate_plugins_eggbot(
+            target_plugins_dir, plugin_names=installed_plugin_names
+        )
+        for msg in eggbot_msgs:
+            print(msg)
+        if not eggbot_ok:
+            verify_ok = False
+
         agy_bin = shutil.which("agy")
         if agy_bin:
             print("Validating installed plugins via agy plugin validate...")
@@ -291,6 +511,9 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                         res = subprocess.run([agy_bin, "plugin", "validate", str(dest_plugin)], capture_output=True, text=True, check=False)
                         if res.returncode != 0:
                             print(f"Warning: agy plugin validate failed for {p.name}: {res.stdout} {res.stderr}")
+
+        if not verify_ok:
+            sys.exit(1)
 
 def export_skills_to_harness(repo_root, target_dir, selected_plugins):
     target_dir = Path(target_dir)

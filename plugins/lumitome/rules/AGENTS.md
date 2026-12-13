@@ -34,3 +34,7 @@ Jika worker `BLOCKED: butuh X, mencoba Y, bukti Z`:
 ## 5. Efisiensi Antigravity 2.0 (Cache & Latency)
 - **Hygiene Gambar/Screenshot:** Delegasikan QA visual ke subagent agar mengembalikan ringkasan teks saja (jaga prompt cache & hindari lonjakan TTFT).
 - **Paralelisme & Kompresi Log:** Gabungkan `read_file` independen dalam satu turn; gunakan `lumi_ctl.py digest` untuk memadatkan log panjang (`<= 8 KB`).
+
+## 6. Prinsip Otonomi & Kualitas (Anti-Slop)
+- **Never Block on the Human:** Aksi *reversible* (edit kode, refactor, test) jalankan otonom lalu lapor; tanya user hanya untuk keputusan bisnis ambigu atau aksi *irreversible* (hapus permanen data produksi, publikasi eksternal, kredensial/biaya).
+- **Corrections as Code ("Never Correct Twice"):** Setiap `VERDICT: FAIL` atau koreksi berulang wajib diikuti regression test atau deterministic check permanen di kode, bukan menumpuk prosa.
