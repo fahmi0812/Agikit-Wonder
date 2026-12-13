@@ -29,6 +29,26 @@ Setelah instalasi selesai, verifikasi seluruh 8 plugin & server MCP (`lumitome-c
 - Elephant-Goldfish Model (EGM) (`antigravity-plugins-official/plugin/egm`)
 ```
 
+### Update via Prompt di Antigravity (Bagi yang Sudah Pernah Install)
+
+Jika Anda sudah pernah memasang Agikit-Wonder sebelumnya, salin prompt berikut ke chat Antigravity untuk memperbarui ke versi terbaru dan menyesuaikan dengan lingkungan Antigravity Anda:
+
+```markdown
+Tolong perbarui instalasi Agikit-Wonder saya ke versi terbaru dari https://github.com/fahmi0812/Agikit-Wonder.git. Jika folder repositori lokal Agikit-Wonder sudah ada dan bersih, jalankan `git pull --ff-only`; jika belum ada atau terjadi konflik lokal, klon bersih ke direktori sementara.
+
+Deteksi OS/shell (Windows/Linux/macOS), binary Python lokal (`python3`, `python`, atau `py`), serta lingkungan Antigravity saat ini (`~/.gemini/config/plugins/`), lalu jalankan `scripts/install.py --target antigravity --verify` untuk menyinkronkan seluruh 8 plugin, hook, `AGENTS.md`, dan `mcp_config.json` tanpa mengganggu plugin pihak ketiga/Marketplace lain yang sudah terpasang.
+
+Jika terjadi error pada tahap mana pun (`git pull`/konflik, perbedaan versi atau struktur Antigravity, path `hooks.json`/`mcp_config.json`, dependensi/biner MCP, izin akses, cache lama, atau kegagalan verifikasi), diagnosa akar masalahnya dan perbaiki secara mandiri serta sesuaikan dengan lingkungan sistem saya sampai seluruh proses update & verifikasi berhasil 100% tanpa error (hanya bertanya ke saya jika benar-benar butuh izin/kredensial sistem atau keputusan yang tidak bisa dibatalkan).
+
+Setelah pembaruan selesai, lakukan verifikasi akhir:
+- Pastikan `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK`
+- Pastikan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK`
+- Cek global rules budget (`<= 24 KB`)
+- Pastikan output `Dr. Eggbot validator: PASS (8 plugins, ...)`
+
+Terakhir, laporkan ringkasan perubahan yang ter-update, penyesuaian lokal yang dilakukan (jika ada), serta status mode Lumitome yang aktif.
+```
+
 ---
 
 ## 2. Install via Prompt di Harness Lain (Claude Code, Cursor, Codex, OpenCode, Gemini CLI)
