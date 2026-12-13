@@ -4,6 +4,11 @@
   "version": "1.0.0",
   "logo": "assets/logo.svg",
   "description": "Plugin global Lumitome untuk Teknik Sipil, CAD, DXF, Engineering Drawing, STEP, DFM, Text-to-CAD, & Solidcraft.",
+  "homepage": "https://github.com/fahmi0812/Agikit-Wonder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fahmi0812/Agikit-Wonder.git"
+  },
   "suggestedPrompts": [
     "Buatkan skema denah 2D dan ekspor ke DXF untuk bangunan sipil ruko 2 lantai.",
     "Analisis DFM untuk komponen mekanik CNC dan lembar logam (sheet metal).",

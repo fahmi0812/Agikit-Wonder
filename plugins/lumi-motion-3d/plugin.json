@@ -4,6 +4,11 @@
   "version": "1.0.0",
   "logo": "assets/logo.svg",
   "description": "Professional 3D modeling, Blender integration, Remotion video production, GSAP motion, and media processing workflows.",
+  "homepage": "https://github.com/fahmi0812/Agikit-Wonder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fahmi0812/Agikit-Wonder.git"
+  },
   "suggestedPrompts": [
     "Rig and animate a 3D character using Blender MCP",
     "Create a programmatic video scene in Remotion",

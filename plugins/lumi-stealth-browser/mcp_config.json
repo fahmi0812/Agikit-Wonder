@@ -3,7 +3,7 @@
     "lumi-cloakbrowser": {
       "command": "{{PYTHON}}",
       "args": [
-        "{{HOME}}/.gemini/config/plugins/lumi-stealth-browser/scripts/cloak_mcp_shim.py"
+        "{{PLUGIN_DIR}}/scripts/cloak_mcp_shim.py"
       ],
       "env": {}
     }

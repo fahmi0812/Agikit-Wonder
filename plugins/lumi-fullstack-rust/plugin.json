@@ -3,6 +3,11 @@
   "displayName": "Lumitome Fullstack & Rust",
   "version": "1.0.0",
   "description": "Fullstack architecture, code analysis, and high-performance Rust porting (fast-anything & rust-anything) for Antigravity & Lumitome.",
+  "homepage": "https://github.com/fahmi0812/Agikit-Wonder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fahmi0812/Agikit-Wonder.git"
+  },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Arsitektur ulang codebase ini menggunakan skill improve-codebase-architecture",

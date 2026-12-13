@@ -203,13 +203,16 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                         except Exception:
                             pass
                 if not dest_plugin.exists():
-                    shutil.copytree(p, dest_plugin)
+                    shutil.copytree(p, dest_plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
                 else:
                     for sub_root, dirs, files in os.walk(p):
+                        dirs[:] = [d for d in dirs if d != "__pycache__"]
                         rel = os.path.relpath(sub_root, p)
                         target_sub = dest_plugin if rel == "." else dest_plugin / rel
                         os.makedirs(target_sub, exist_ok=True)
                         for f in files:
+                            if f.endswith(".pyc") or f == ".DS_Store":
+                                continue
                             src_file = Path(sub_root) / f
                             dst_file = target_sub / f
                             try:
@@ -236,6 +239,7 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                                 for arg in srv_cfg["args"]:
                                     arg_str = str(arg)
                                     arg_str = arg_str.replace("{{HOME}}", home_posix)
+                                    arg_str = arg_str.replace("{{PLUGIN_DIR}}", dest_plugin.as_posix())
                                     arg_str = arg_str.replace("{{CODEMEM_BIN}}", codemem_bin_str)
                                     arg_str = arg_str.replace("{{FASTSH_BIN}}", fastsh_bin_str)
                                     new_args.append(arg_str)
@@ -275,7 +279,18 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
         lumitome_ctl = home / ".gemini" / "config" / "plugins" / "lumitome" / "scripts" / "lumi_ctl.py"
         if lumitome_ctl.exists():
             print("Running lumitome self-test...")
-            subprocess.run([sys.executable, str(lumitome_ctl), "--self-test"], check=False)
+            subprocess.run([sys.executable, "-B", str(lumitome_ctl), "--self-test"], check=False)
+        
+        agy_bin = shutil.which("agy")
+        if agy_bin:
+            print("Validating installed plugins via agy plugin validate...")
+            for p in plugins_src.iterdir():
+                if p.is_dir():
+                    dest_plugin = target_plugins_dir / p.name
+                    if dest_plugin.is_dir():
+                        res = subprocess.run([agy_bin, "plugin", "validate", str(dest_plugin)], capture_output=True, text=True, check=False)
+                        if res.returncode != 0:
+                            print(f"Warning: agy plugin validate failed for {p.name}: {res.stdout} {res.stderr}")
 
 def export_skills_to_harness(repo_root, target_dir, selected_plugins):
     target_dir = Path(target_dir)
@@ -295,7 +310,7 @@ def export_skills_to_harness(repo_root, target_dir, selected_plugins):
                             dest_skill = target_dir / skill.name
                             if dest_skill.exists():
                                 shutil.rmtree(dest_skill)
-                            shutil.copytree(skill, dest_skill)
+                            shutil.copytree(skill, dest_skill, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
 
     router_script = repo_root / "router" / "skill_router.py"
     agents_univ = repo_root / "router" / "AGENTS-UNIVERSAL.md"

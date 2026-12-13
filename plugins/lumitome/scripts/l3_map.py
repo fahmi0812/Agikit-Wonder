@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """L3 Structural Code Map generator (<=120 lines, zero LLM narrative)."""
 
-import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from lumi_ctl import workspace_hash  # noqa: E402
 
 SKIP_DIRS = {
     ".git",
@@ -23,8 +30,49 @@ SKIP_DIRS = {
 }
 
 
-def workspace_hash(workspace: str) -> str:
-    return hashlib.sha1(os.path.realpath(workspace).encode("utf-8")).hexdigest()[:12]
+def _is_agy_fast_installed(ws: Path) -> bool:
+    try:
+        home_plugin = Path.home() / ".gemini" / "config" / "plugins" / "agy-fast" / "plugin.json"
+        ws_plugin = ws / ".agents" / "plugins" / "agy-fast" / "plugin.json"
+        return home_plugin.is_file() or ws_plugin.is_file()
+    except Exception:
+        return False
+
+
+def _extract_git_state(ws: Path) -> str:
+    if not (ws / ".git").exists():
+        return ""
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(ws), "--no-optional-locks", "status", "--porcelain=v1", "-b", "-uno"],
+            capture_output=True,
+            text=True,
+            timeout=0.5 if os.name == "nt" else 0.3,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}),
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return ""
+        lines = res.stdout.splitlines()
+        branch_line = lines[0] if lines else ""
+        if branch_line.startswith("## "):
+            branch_part = branch_line[3:].split("...")[0].strip()
+            if "No commits yet on" in branch_part:
+                branch = branch_part.split("No commits yet on")[-1].strip()
+            elif "HEAD (no branch)" in branch_part or branch_part == "HEAD":
+                branch = "detached"
+            else:
+                branch = branch_part.split()[0]
+        else:
+            branch = "unknown"
+
+        dirty = len([l for l in lines[1:] if l.strip()])
+        if dirty == 0:
+            return f"Git: branch={branch}, clean"
+        else:
+            return f"Git: branch={branch}, dirty={dirty} files"
+    except Exception:
+        return ""
 
 
 def _extract_commands(ws: Path) -> list[str]:
@@ -72,22 +120,64 @@ def _extract_commands(ws: Path) -> list[str]:
     return cmds[:16]
 
 
-def generate_structural_map(workspace: str, plugin_data: Path, max_lines: int = 120) -> str:
+def generate_structural_map(
+    workspace: str,
+    plugin_data: Path,
+    max_lines: int = 120,
+    max_bytes: int = 2400,
+    skip_if_agy_fast: bool = True,
+) -> str:
     ws = Path(os.path.realpath(workspace))
-    lines: list[str] = [f"# L3 Structural Map: `{ws.name}`", f"Root: `{ws}`", ""]
+    cap = max(20, min(150, int(max_lines)))
 
+    boundaries_lines = [
+        "## Boundaries",
+        "- Secrets (`.env*`, `~/.ssh/id_*`, credentials) & `.git/hooks` diblokir.",
+        "- Gunakan MCP `lumitome-codemem` (di repo git) untuk pencarian AST/call-graph hemat konteks.",
+    ]
+
+    if skip_if_agy_fast and _is_agy_fast_installed(ws):
+        header_lines = [f"# L3 Structural Map: `{ws.name}`", f"Root: `{ws}`"]
+        git_st = _extract_git_state(ws)
+        if git_st:
+            header_lines.append(git_st)
+        header_lines.append("")
+        content = "\n".join(header_lines + boundaries_lines) + "\n"
+        try:
+            maps_dir = Path(plugin_data) / "maps"
+            maps_dir.mkdir(parents=True, exist_ok=True)
+            out_path = maps_dir / f"{workspace_hash(str(ws))}.md"
+            out_path.write_text(content, encoding="utf-8")
+        except Exception:
+            pass
+        return content
+
+    header_lines = [f"# L3 Structural Map: `{ws.name}`", f"Root: `{ws}`"]
+    git_st = _extract_git_state(ws)
+    if git_st:
+        header_lines.append(git_st)
+
+    footer_lines = [""] + boundaries_lines
+
+    # Budget calculation for body items
+    fixed_intro = "\n".join(header_lines) + "\n\n"
+    fixed_footer = "\n" + "\n".join(footer_lines) + "\n"
+    fixed_bytes = len((fixed_intro + fixed_footer).encode("utf-8"))
+
+    body_candidates: list[str] = []
     cmds = _extract_commands(ws)
     if cmds:
-        lines.append("## Commands")
-        lines.extend(cmds)
-        lines.append("")
+        body_candidates.append("## Commands")
+        body_candidates.extend(cmds)
+        body_candidates.append("")
 
-    lines.append("## Layout (depth <= 2)")
+    body_candidates.append("## Layout (depth <= 2)")
     try:
         entries = sorted(
             [e for e in ws.iterdir() if e.name not in SKIP_DIRS],
             key=lambda p: (not p.is_dir(), p.name.lower()),
         )
+        layout_lines = []
         for entry in entries[:28]:
             if entry.is_dir():
                 sub_names: list[str] = []
@@ -103,25 +193,30 @@ def generate_structural_map(workspace: str, plugin_data: Path, max_lines: int = 
                 except Exception:
                     pass
                 suffix = f" ({', '.join(sub_names)})" if sub_names else ""
-                lines.append(f"- `{entry.name}/`{suffix}")
+                layout_lines.append(f"- `{entry.name}/`{suffix}")
             else:
-                lines.append(f"- `{entry.name}`")
+                layout_lines.append(f"- `{entry.name}`")
         if len(entries) > 28:
-            lines.append(f"- ...(+{len(entries) - 28} more entries)")
+            layout_lines.append(f"- ...(+{len(entries) - 28} more entries)")
+        body_candidates.extend(layout_lines)
     except Exception:
         pass
 
-    lines.extend(
-        [
-            "",
-            "## Boundaries",
-            "- Secrets (`.env*`, `~/.ssh/id_*`, credentials) & `.git/hooks` diblokir.",
-            "- Gunakan MCP `lumitome-codemem` (di repo git) untuk pencarian AST/call-graph hemat konteks.",
-        ]
-    )
+    # Assemble body lines respecting max_bytes and max_lines (cap)
+    selected_body = []
+    current_bytes = fixed_bytes
+    current_lines = len(header_lines) + len(footer_lines)
 
-    cap = max(20, min(150, int(max_lines)))
-    content = "\n".join(lines[:cap]) + "\n"
+    for item in body_candidates:
+        item_bytes = len((item + "\n").encode("utf-8"))
+        if current_bytes + item_bytes > max_bytes or current_lines + 1 >= cap:
+            break
+        selected_body.append(item)
+        current_bytes += item_bytes
+        current_lines += 1
+
+    final_lines = header_lines + [""] + selected_body + footer_lines
+    content = "\n".join(final_lines) + "\n"
 
     try:
         maps_dir = Path(plugin_data) / "maps"

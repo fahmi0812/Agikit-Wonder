@@ -4,6 +4,11 @@
   "version": "1.0.0",
   "logo": "assets/logo.svg",
   "description": "Plugin Antigravity untuk otomatisasi dokumen kantor, penulisan akademik/kuliah, humanisasi teks ID & EN, serta perancangan diagram profesional Draw.io.",
+  "homepage": "https://github.com/fahmi0812/Agikit-Wonder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fahmi0812/Agikit-Wonder.git"
+  },
   "suggestedPrompts": [
     "Humanisasi teks laporan ini agar lebih natural dan luwes dalam Bahasa Indonesia",
     "Bantu buatkan draf bab metodologi penelitian skripsi dengan format akademik standar",

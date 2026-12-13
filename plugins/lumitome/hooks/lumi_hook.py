@@ -76,6 +76,19 @@ SAFETY_CMD_PATTERNS = [
 ]
 
 
+def _parse_invocation_num(val) -> int:
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        try:
+            return int(val.strip())
+        except Exception:
+            return 0
+    return 0
+
+
 def emit(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -400,8 +413,8 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
                 }
     elif tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
-        norm_path = target_path.replace("\\", "/")
-        if "/.git/hooks/" in norm_path or norm_path.endswith("/.git/config"):
+        norm_path = os.path.normpath(target_path).replace("\\", "/") if target_path else ""
+        if re.search(r"(^|/)\.git/(hooks(/|$)|config$)", norm_path):
             return {
                 "decision": "deny",
                 "reason": "[Lumitome TCB Guard] Modifikasi .git/hooks atau .git/config diblokir.",
@@ -612,6 +625,13 @@ def main() -> int:
         return 0
 
     event = str(payload.get("hookEventName") or "")
+    if event == "PreInvocation":
+        inv_num = _parse_invocation_num(payload.get("invocationNum", 0))
+        last_input = str(payload.get("lastUserInput") or "")
+        if inv_num > 0 and detect_mode_command(last_input) == (None, None):
+            emit({})
+            return 0
+
     state = load_state()
     session = classify_session(payload)
 

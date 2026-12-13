@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -598,11 +599,13 @@ def run_self_test() -> int:
 
         # 9. review-packet works
         old_pd = os.environ.get("PLUGIN_DATA")
+        old_stdin = sys.stdin
         os.environ["PLUGIN_DATA"] = env["PLUGIN_DATA"]
         try:
             pkt = build_review_packet(str(ws))
             assert "# Context-Stripped Reviewer Packet" in pkt
         finally:
+            sys.stdin = old_stdin
             if old_pd is not None:
                 os.environ["PLUGIN_DATA"] = old_pd
             else:
@@ -670,6 +673,124 @@ def run_self_test() -> int:
             "orchestrator",
         )
         assert isinstance(s_res, dict)
+
+        # Test #14: PreInvocation invocationNum parsing & fast-exit / mode switch
+        from io import StringIO
+        from lumi_hook import main as hook_main, _parse_invocation_num
+
+        assert _parse_invocation_num(True) == 0
+        assert _parse_invocation_num(1) == 1
+        assert _parse_invocation_num("1") == 1
+        assert _parse_invocation_num("abc") == 0
+
+        sub_pd1 = tmp / "pd1"
+        sub_pd1.mkdir(parents=True, exist_ok=True)
+        old_pd = os.environ.get("PLUGIN_DATA")
+        old_stdin = sys.stdin
+        os.environ["PLUGIN_DATA"] = str(sub_pd1)
+        try:
+            payload1 = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 1,
+                "lastUserInput": "cek status",
+                "conversationId": "conv1",
+                "modelName": "neon",
+                "workspacePaths": [str(ws)]
+            }
+            sys.stdin = StringIO(json.dumps(payload1))
+            old_stdout = sys.stdout
+            sys.stdout = StringIO()
+            ret = hook_main()
+            out1 = sys.stdout.getvalue()
+            sys.stdout = old_stdout
+            assert ret == 0
+            assert json.loads(out1.strip() or "{}") == {}
+            assert not (sub_pd1 / "state.json").exists()
+
+            payload1_str = dict(payload1, invocationNum="1")
+            sys.stdin = StringIO(json.dumps(payload1_str))
+            sys.stdout = StringIO()
+            hook_main()
+            out1_str = sys.stdout.getvalue()
+            sys.stdout = old_stdout
+            assert json.loads(out1_str.strip() or "{}") == {}
+            assert not (sub_pd1 / "state.json").exists()
+
+            payload_high = dict(payload1, lastUserInput="/lumitome-high")
+            sys.stdin = StringIO(json.dumps(payload_high))
+            sys.stdout = StringIO()
+            hook_main()
+            sys.stdout = old_stdout
+            assert (sub_pd1 / "state.json").is_file()
+            st_data = json.loads((sub_pd1 / "state.json").read_text(encoding="utf-8"))
+            assert st_data.get("mode") == "high"
+
+            sub_pd2 = tmp / "pd2"
+            sub_pd2.mkdir(parents=True, exist_ok=True)
+            os.environ["PLUGIN_DATA"] = str(sub_pd2)
+            payload_bool = dict(payload1, invocationNum=True, lastUserInput="halo")
+            sys.stdin = StringIO(json.dumps(payload_bool))
+            sys.stdout = StringIO()
+            hook_main()
+            out_bool = sys.stdout.getvalue()
+            sys.stdout = old_stdout
+            res_bool = json.loads(out_bool.strip() or "{}")
+            assert "injectSteps" in res_bool
+        finally:
+            sys.stdin = old_stdin
+            if old_pd is not None:
+                os.environ["PLUGIN_DATA"] = old_pd
+            else:
+                os.environ.pop("PLUGIN_DATA", None)
+
+        # Test #15: TCB Guard on .git/hooks and .git/config
+        from lumi_hook import handle_pre_tool_use
+        tcb_paths = [
+            ".git/hooks/pre-commit",
+            ".git/config",
+            "src/../.git/hooks/post-checkout",
+        ]
+        for tp in tcb_paths:
+            t_res = handle_pre_tool_use(
+                {
+                    "toolCall": {
+                        "name": "edit_file",
+                        "args": {"Path": tp}
+                    }
+                },
+                {"enabled": True},
+                "orchestrator"
+            )
+            assert t_res.get("decision") == "deny"
+            assert "TCB Guard" in t_res.get("reason", "")
+
+        # Test #16: generate_structural_map with max_bytes and skip_if_agy_fast
+        from l3_map import generate_structural_map
+        map_ws = tmp / "map_ws"
+        map_ws.mkdir(parents=True, exist_ok=True)
+        for i in range(40):
+            (map_ws / f"file_{i}.txt").write_text(f"content {i}", encoding="utf-8")
+        if shutil.which("git"):
+            subprocess.run(["git", "-C", str(map_ws), "init", "-b", "main"], capture_output=True)
+            subprocess.run(["git", "-C", str(map_ws), "config", "user.name", "Test"], capture_output=True)
+            subprocess.run(["git", "-C", str(map_ws), "config", "user.email", "test@test.com"], capture_output=True)
+            subprocess.run(["git", "-C", str(map_ws), "add", "."], capture_output=True)
+            subprocess.run(["git", "-C", str(map_ws), "commit", "-m", "init"], capture_output=True)
+
+        map_pd = tmp / "map_pd"
+        map_pd.mkdir(parents=True, exist_ok=True)
+        out_map = generate_structural_map(str(map_ws), map_pd, max_bytes=2400, skip_if_agy_fast=False)
+        assert len(out_map.encode("utf-8")) <= 2400
+        assert "## Boundaries" in out_map
+        if shutil.which("git"):
+            assert "Git: branch=" in out_map
+
+        agy_plugin_json = map_ws / ".agents" / "plugins" / "agy-fast" / "plugin.json"
+        agy_plugin_json.parent.mkdir(parents=True, exist_ok=True)
+        agy_plugin_json.write_text("{}", encoding="utf-8")
+        out_fast = generate_structural_map(str(map_ws), map_pd, skip_if_agy_fast=True)
+        assert "## Layout" not in out_fast
+        assert "## Boundaries" in out_fast
 
     print("SELF_TEST_OK")
     return 0

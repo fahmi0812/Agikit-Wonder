@@ -3,7 +3,7 @@
     "lumi-rust-blender": {
       "command": "{{PYTHON}}",
       "args": [
-        "{{HOME}}/.gemini/config/plugins/lumi-motion-3d/scripts/blender_mcp_shim.py"
+        "{{PLUGIN_DIR}}/scripts/blender_mcp_shim.py"
       ]
     }
   }
