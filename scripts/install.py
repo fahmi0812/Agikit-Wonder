@@ -23,18 +23,27 @@ AGENTS_MD_MAX_BYTES = 3584
 _PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 
 
-def verify_rules_budget(plugins_dir: Path) -> tuple[bool, int, list[str]]:
+def verify_rules_budget(
+    plugins_dir: Path, plugin_names: Optional[Iterable[str]] = None
+) -> tuple[bool, int, list[str]]:
     plugins_dir = Path(plugins_dir)
     ok = True
-    total = 0
+    repo_total = 0
+    global_total = 0
     messages: list[str] = []
+    scoped = set(plugin_names) if plugin_names is not None else None
 
     if plugins_dir.is_dir():
         for rf in sorted(plugins_dir.glob("*/rules/*.md")):
             size = len(rf.read_bytes())
-            total += size
+            global_total += size
+            plugin_name = rf.parent.parent.name
+            is_repo = scoped is None or plugin_name in scoped
+            if is_repo:
+                repo_total += size
             rel = rf.relative_to(plugins_dir).as_posix()
-            messages.append(f"Rule {rel}: {size} bytes")
+            tag = "" if is_repo else " (3rd-party)"
+            messages.append(f"Rule {rel}{tag}: {size} bytes")
 
         agents_md = plugins_dir / "lumitome" / "rules" / "AGENTS.md"
         if agents_md.is_file():
@@ -45,14 +54,31 @@ def verify_rules_budget(plugins_dir: Path) -> tuple[bool, int, list[str]]:
                     f"FAIL: lumitome/rules/AGENTS.md ({agents_size} bytes) exceeds {AGENTS_MD_MAX_BYTES} bytes"
                 )
 
-    messages.append(f"Rules budget total: {total} / {RULES_FAIL_BYTES} bytes")
-    if total > RULES_FAIL_BYTES:
-        ok = False
-        messages.append(f"FAIL: Total rules ({total} bytes) exceeds {RULES_FAIL_BYTES} bytes")
-    elif total > RULES_WARN_BYTES:
-        messages.append(f"WARNING: Total rules ({total} bytes) exceeds {RULES_WARN_BYTES} bytes")
+    if scoped is None:
+        messages.append(f"Rules budget total: {global_total} / {RULES_FAIL_BYTES} bytes")
+    else:
+        messages.append(
+            f"Rules budget (Agikit-Wonder): {repo_total} / {RULES_FAIL_BYTES} bytes | "
+            f"Global (with 3rd-party): {global_total} / {RULES_FAIL_BYTES} bytes"
+        )
 
-    return ok, total, messages
+    if repo_total > RULES_FAIL_BYTES:
+        ok = False
+        messages.append(f"FAIL: Total rules ({repo_total} bytes) exceeds {RULES_FAIL_BYTES} bytes")
+    elif repo_total > RULES_WARN_BYTES:
+        messages.append(f"WARNING: Total rules ({repo_total} bytes) exceeds {RULES_WARN_BYTES} bytes")
+
+    if scoped is not None and global_total > repo_total:
+        if global_total > RULES_FAIL_BYTES:
+            messages.append(
+                f"WARNING: Global rules including 3rd-party plugins ({global_total} bytes) exceeds {RULES_FAIL_BYTES} bytes"
+            )
+        elif global_total > RULES_WARN_BYTES and repo_total <= RULES_WARN_BYTES:
+            messages.append(
+                f"WARNING: Global rules including 3rd-party plugins ({global_total} bytes) exceeds {RULES_WARN_BYTES} bytes"
+            )
+
+    return ok, (global_total if scoped is None else repo_total), messages
 
 
 def _parse_frontmatter(raw_text: str) -> dict[str, str] | None:
@@ -455,6 +481,9 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                     try:
                         h_data = json.loads(hooks_json.read_text(encoding="utf-8"))
                         # hooks.json structure can be { "enforcer": { "SessionStart": [{ "command": "..." }] } }
+                        py_cmd = f'"{py_exec}"' if " " in py_exec else py_exec
+                        plugin_dir_str = dest_plugin.as_posix()
+
                         def walk_and_fix_hooks(node):
                             if isinstance(node, dict):
                                 for k, v in node.items():
@@ -463,8 +492,22 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                                         for prefix in ("/usr/bin/python3", "{{PYTHON}}", "python3"):
                                             if cmd_str.startswith(prefix + " ") or cmd_str == prefix:
                                                 remainder = cmd_str[len(prefix):].lstrip()
-                                                node[k] = f"{py_exec} {remainder}".strip()
+                                                cmd_str = f"{py_cmd} {remainder}".strip()
                                                 break
+                                        if "{{PLUGIN_DIR}}" in cmd_str:
+                                            if " " in plugin_dir_str and not re.search(
+                                                r"[\"'][^\"']*\{\{PLUGIN_DIR\}\}", cmd_str
+                                            ):
+                                                cmd_str = re.sub(
+                                                    r"\{\{PLUGIN_DIR\}\}([^\s\"']*)",
+                                                    lambda m: f'"{plugin_dir_str}{m.group(1)}"',
+                                                    cmd_str,
+                                                )
+                                            else:
+                                                cmd_str = cmd_str.replace("{{PLUGIN_DIR}}", plugin_dir_str)
+                                        if "{{HOME}}" in cmd_str:
+                                            cmd_str = cmd_str.replace("{{HOME}}", home_posix)
+                                        node[k] = cmd_str
                                     else:
                                         walk_and_fix_hooks(v)
                             elif isinstance(node, list):
@@ -487,7 +530,9 @@ def install_antigravity(repo_root, home, skip_downloads, verify):
                 verify_ok = False
 
         print("Checking global Antigravity rules budget across all installed plugins...")
-        budget_ok, _, budget_msgs = verify_rules_budget(target_plugins_dir)
+        budget_ok, _, budget_msgs = verify_rules_budget(
+            target_plugins_dir, plugin_names=installed_plugin_names
+        )
         for msg in budget_msgs:
             print(msg)
         if not budget_ok:

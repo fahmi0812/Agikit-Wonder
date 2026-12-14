@@ -1382,8 +1382,308 @@ def run_self_test() -> int:
                 "Missing installed plugin directory missing-plugin" in m for m in ms_msgs
             ), f"Expected missing-plugin failure, got: {ms_msgs}"
 
+            # Scoped rules budget warns on oversized 3rd-party plugin without failing repo install
+            rb_scoped = tmp / "rb_scoped"
+            (rb_scoped / "lumitome" / "rules").mkdir(parents=True)
+            (rb_scoped / "lumitome" / "rules" / "AGENTS.md").write_bytes(b"a" * 500)
+            (rb_scoped / "thirdparty" / "rules").mkdir(parents=True)
+            (rb_scoped / "thirdparty" / "rules" / "HUGE.md").write_bytes(b"z" * 26000)
+            ok_sc_b, tot_sc_b, msgs_sc_b = inst_mod.verify_rules_budget(rb_scoped, plugin_names=["lumitome"])
+            assert ok_sc_b and tot_sc_b == 500, f"3rd-party rules should not fail scoped budget: {msgs_sc_b}"
+            assert any("WARNING" in m and "3rd-party" in m for m in msgs_sc_b), (
+                f"Expected 3rd-party WARNING in scoped budget: {msgs_sc_b}"
+            )
+
+        # Test #25: CLI Subcommands End-to-End (isolated HOME/USERPROFILE, never touch real user state)
+        cli_home = tmp / "cli_home"
+        cli_home.mkdir(parents=True, exist_ok=True)
+        cli_env = dict(os.environ)
+        cli_env["HOME"] = str(cli_home)
+        cli_env["USERPROFILE"] = str(cli_home)
+        cli_env.pop("PLUGIN_DATA", None)
+        cli_state_file = cli_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "state.json"
+
+        def run_cli(*cli_args: str) -> tuple[str, dict]:
+            proc = subprocess.run(
+                [sys.executable, "-B", __file__, *cli_args],
+                text=True,
+                capture_output=True,
+                env=cli_env,
+                check=True,
+            )
+            assert proc.stdout.strip(), f"Empty output for lumi_ctl.py {' '.join(cli_args)}"
+            st = json.loads(cli_state_file.read_text(encoding="utf-8"))
+            return proc.stdout, st
+
+        out_noarg, st_noarg = run_cli()
+        assert st_noarg["mode"] == "normal" and st_noarg["enabled"] is True and "Lumitome Normal" in out_noarg
+        out_st, st_st = run_cli("status")
+        assert st_st["mode"] == "normal" and "status=ON" in out_st
+        _, st_high = run_cli("high")
+        assert st_high["mode"] == "high" and st_high["enabled"] is True
+        _, st_par = run_cli("paralel")
+        assert st_par["flow"] == "paralel"
+        out_off, st_off = run_cli("off")
+        assert st_off["enabled"] is False and "status=OFF" in out_off
+        _, st_on = run_cli("on")
+        assert st_on["enabled"] is True
+        _, st_norm = run_cli("normal")
+        assert st_norm["mode"] == "normal"
+        _, st_ser = run_cli("serial")
+        assert st_ser["flow"] == "serial"
+        _, st_par2 = run_cli("parallel")
+        assert st_par2["flow"] == "paralel"
+
+        # Test #26: Pipe/Echo/--help/Quote Witness Anti-Forgery & ReDoS O(N)
+        for bad_cmd in (
+            "pytest | cat",
+            "pytest | tail -n 5",
+            "pytest; echo ok",
+            "pytest\necho ok",
+            "pytest --help",
+            "cargo test --version",
+            "go test --help",
+            'node "design-loop.mjs',
+            'node design-loop.mjs"',
+            "pytest & echo ok",
+        ):
+            assert classify_verification_command(bad_cmd) is None, f"Witness forgery allowed for: {bad_cmd!r}"
+
+        for ok_cmd in (
+            "pytest -q",
+            "cargo test",
+            "cd /repo && pytest -q",
+            'node "scripts/design-loop.mjs"',
+            "node 'scripts/design-loop.mjs'",
+        ):
+            assert classify_verification_command(ok_cmd) == "test", f"Valid test command rejected: {ok_cmd!r}"
+
+        for probe_20k, expected_20k in (
+            ("node" + " " * 20000 + " design-loop.mjs --help", None),
+            ("pytest" + " " * 20000 + " --help", None),
+            ("blender" + " " * 20000 + " foo", None),
+            ("pytest" + " " * 20000 + " foo", "test"),
+        ):
+            t0 = time.perf_counter()
+            assert classify_verification_command(probe_20k) == expected_20k
+            dt = time.perf_counter() - t0
+            assert dt < 0.05, f"ReDoS O(N) violation ({dt:.4f}s)"
+
+        # Test #27: Fail-Closed Verdict Gate + 2-Axis High/Ultra + ^BLOCKED: Anchor + Artifact Path Traversal
+        ws4 = tmp / "ws4"
+        ws4.mkdir(parents=True, exist_ok=True)
+        call_hook({
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(ws4)],
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}},
+        })
+        old_pd27 = os.environ.get("PLUGIN_DATA")
+        os.environ["PLUGIN_DATA"] = env["PLUGIN_DATA"]
+        try:
+            def write_stop_tr(name: str, rows: list[dict]) -> Path:
+                p_tr = tmp / name
+                p_tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+                return p_tr
+
+            def run_stop(tr_path: Path, st_dict: dict) -> dict:
+                return handle_stop(
+                    {
+                        "hookEventName": "Stop",
+                        "conversationId": f"conv-{tr_path.stem}",
+                        "transcriptPath": str(tr_path),
+                        "workspacePaths": [str(ws4)],
+                        "fullyIdle": True,
+                        "continuationActive": False,
+                        "terminationReason": "NO_TOOL_CALL",
+                    },
+                    st_dict,
+                    "orchestrator",
+                )
+
+            st_norm_d = {"enabled": True, "mode": "normal", "flow": "serial", "conv_injected": {}}
+            st_high_d = {"enabled": True, "mode": "high", "flow": "paralel", "conv_injected": {}}
+            st_ultra_d = {"enabled": True, "mode": "ultra", "flow": "paralel", "conv_injected": {}}
+
+            # (a) Missing verdict (reviewer crashed/omitted verdict) -> fail-closed continue
+            tr_missing = write_stop_tr("tr_missing.jsonl", [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"},
+                {"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}},
+                {"step_index": 2, "tool": "invoke_subagent", "args": {"TypeName": "lumi-reviewer"}},
+                {"step_index": 3, "source": "lumi-reviewer", "type": "SYSTEM_MESSAGE", "content": "Review selesai tanpa verdict."},
+            ])
+            res_missing = run_stop(tr_missing, st_norm_d)
+            assert res_missing.get("decision") == "continue" and "Verdict Gate" in res_missing.get("reason", ""), (
+                f"Expected fail-closed continue on missing verdict: {res_missing}"
+            )
+
+            # (b) High/Ultra mode with 1 PASS -> continue; with 2 separate PASS -> allow
+            tr_1pass = write_stop_tr("tr_1pass.jsonl", [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"},
+                {"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}},
+                {"step_index": 2, "tool": "invoke_subagent", "args": {"TypeName": "lumi-reviewer"}},
+                {"step_index": 3, "source": "lumi-reviewer-1", "type": "SYSTEM_MESSAGE", "content": "VERDICT: PASS"},
+            ])
+            res_h1 = run_stop(tr_1pass, st_high_d)
+            assert res_h1.get("decision") == "continue" and "1/2" in res_h1.get("reason", ""), (
+                f"Expected continue for 1/2 PASS in high mode: {res_h1}"
+            )
+            res_u1 = run_stop(tr_1pass, st_ultra_d)
+            assert res_u1.get("decision") == "continue" and "1/2" in res_u1.get("reason", ""), (
+                f"Expected continue for 1/2 PASS in ultra mode: {res_u1}"
+            )
+
+            tr_2pass = write_stop_tr("tr_2pass.jsonl", [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"},
+                {"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}},
+                {"step_index": 2, "tool": "invoke_subagent", "args": {"TypeName": "lumi-reviewer"}},
+                {"step_index": 3, "source": "lumi-reviewer-1", "type": "SYSTEM_MESSAGE", "content": "VERDICT: PASS"},
+                {"step_index": 4, "source": "lumi-reviewer-2", "type": "SYSTEM_MESSAGE", "content": "VERDICT: PASS"},
+            ])
+            assert run_stop(tr_2pass, st_high_d).get("decision") == "allow"
+            assert run_stop(tr_2pass, st_ultra_d).get("decision") == "allow"
+
+            # (c) ^BLOCKED: anchor & negative phrasing rejection
+            for fake_blk in (
+                "Tidak ada kondisi BLOCKED: ditemukan",
+                "BLOCKED:\n- tidak ada",
+                "BLOCKED: tidak ada",
+            ):
+                tr_fake_blk = write_stop_tr("tr_fake_blk.jsonl", [
+                    {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"},
+                    {"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}},
+                    {"step_index": 2, "source": "lumi-builder", "type": "SYSTEM_MESSAGE", "content": fake_blk},
+                ])
+                res_fb = run_stop(tr_fake_blk, st_norm_d)
+                assert res_fb.get("decision") == "continue", f"Fake BLOCKED bypassed gate ({fake_blk!r}): {res_fb}"
+
+            tr_real_blk = write_stop_tr("tr_real_blk.jsonl", [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix"},
+                {"step_index": 1, "tool": "invoke_subagent", "args": {"TypeName": "lumi-builder"}},
+                {"step_index": 2, "source": "lumi-builder", "type": "SYSTEM_MESSAGE", "content": "HASIL:\n- gagal\nBLOCKED: butuh izin"},
+            ])
+            assert run_stop(tr_real_blk, st_norm_d).get("decision") == "allow"
+
+            # (d) Artifact path traversal blocked for orchestrator
+            art_dir = tmp / "artifacts"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            for tname_tool in ("write_file", "edit_file"):
+                for trav_p in (
+                    "/tmp/fake/.gemini/antigravity/brain/../../../etc/passwd",
+                    f"{art_dir}/../../../src/app.py",
+                ):
+                    res_trav = handle_pre_tool_use(
+                        {
+                            "artifactDirectoryPath": str(art_dir),
+                            "toolCall": {"name": tname_tool, "args": {"Path": trav_p}},
+                        },
+                        st_norm_d,
+                        "orchestrator",
+                    )
+                    assert res_trav.get("decision") == "deny", f"Traversal allowed on {trav_p}: {res_trav}"
+
+            res_art_ok = handle_pre_tool_use(
+                {
+                    "artifactDirectoryPath": str(art_dir),
+                    "toolCall": {"name": "write_file", "args": {"Path": str(art_dir / "plan.md")}},
+                },
+                st_norm_d,
+                "orchestrator",
+            )
+            assert res_art_ok.get("decision") == "allow"
+
+            # (e) Orchestrator allowed to run lumi_ctl.py control subcommands
+            for ctl_sub in ("medium", "status", "off"):
+                res_ctl = handle_pre_tool_use(
+                    {
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {"CommandLine": f"python3 ~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py {ctl_sub}"},
+                        }
+                    },
+                    st_norm_d,
+                    "orchestrator",
+                )
+                assert res_ctl.get("decision") == "allow", f"lumi_ctl.py {ctl_sub} denied: {res_ctl}"
+        finally:
+            if old_pd27 is not None:
+                os.environ["PLUGIN_DATA"] = old_pd27
+            else:
+                os.environ.pop("PLUGIN_DATA", None)
+
+        # Test #28: skill_router.py YAML Multiline & Path Glob
+        repo_root_p = plugins_parent.parent
+        router_py = repo_root_p / "router" / "skill_router.py"
+        catalog_md = repo_root_p / "router" / "CATALOG.md"
+        if router_py.is_file():
+            import importlib.util
+            r_spec = importlib.util.spec_from_file_location("agikit_skill_router_mod", router_py)
+            assert r_spec and r_spec.loader
+            r_mod = importlib.util.module_from_spec(r_spec)
+            r_spec.loader.exec_module(r_mod)
+
+            meta_fold, _ = r_mod.parse_frontmatter(
+                "\ufeff---\nname: d1\ndescription: >-\n  line one\n  line two\n---\nbody\n"
+            )
+            assert meta_fold.get("description") == "line one line two", f"Bad folded YAML: {meta_fold}"
+
+            meta_pipe, _ = r_mod.parse_frontmatter(
+                "---\nname: d2\ndescription: |\n  pipe one\n  pipe two\n---\nbody\n"
+            )
+            assert meta_pipe.get("description") == "pipe one pipe two", f"Bad pipe YAML: {meta_pipe}"
+
+            sr_plugins_dir = tmp / "my-plugins"
+            (sr_plugins_dir / "demo_plug" / "skills" / "demo").mkdir(parents=True)
+            (sr_plugins_dir / "demo_plug" / "skills" / "demo" / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: >-\n  demo folded description\n---\nbody\n",
+                encoding="utf-8",
+            )
+            sr_obj = r_mod.SkillRouter(sr_plugins_dir)
+            assert len(sr_obj.skills) == 1 and sr_obj.skills[0]["name"] == "demo", (
+                f"SkillRouter failed on my-plugins: {sr_obj.skills}"
+            )
+            assert sr_obj.skills[0]["description"] == "demo folded description"
+
+            sr_flat_dir = tmp / "flat-plugins"
+            (sr_flat_dir / "flat_demo").mkdir(parents=True)
+            (sr_flat_dir / "flat_demo" / "SKILL.md").write_text(
+                "---\nname: flat_demo\ndescription: flat description\n---\nbody\n",
+                encoding="utf-8",
+            )
+            sr_flat = r_mod.SkillRouter(sr_flat_dir)
+            assert len(sr_flat.skills) == 1 and sr_flat.skills[0]["name"] == "flat_demo", (
+                f"SkillRouter failed on flat-plugins: {sr_flat.skills}"
+            )
+
+        if catalog_md.is_file():
+            for line in catalog_md.read_text(encoding="utf-8").splitlines():
+                if line.startswith("| `"):
+                    cols = [c.strip() for c in line.split("|")[1:-1]]
+                    assert len(cols) >= 3, f"Malformed CATALOG.md row: {line}"
+                    assert cols[2] not in ("", ">-", ">", "|-", "|"), f"Empty/unparsed CATALOG.md desc: {line}"
+
     print("SELF_TEST_OK")
     return 0
+
+
+def format_status(state: dict) -> str:
+    enabled = bool(state.get("enabled", True))
+    mode_key = state.get("mode", "normal")
+    if mode_key not in MODES:
+        mode_key = "normal"
+    flow = state.get("flow", "serial")
+    if flow not in ("serial", "paralel"):
+        flow = "serial"
+    cfg = MODES[mode_key]
+    status_str = "ON" if enabled else "OFF"
+    m_think = resolve_role_model(mode_key, "lumi-thinking")
+    m_search = resolve_role_model(mode_key, "lumi-search")
+    m_build = resolve_role_model(mode_key, "lumi-builder")
+    m_review = resolve_role_model(mode_key, "lumi-reviewer")
+    return (
+        f"[{cfg['label']}] status={status_str} | mode={mode_key} | flow={flow}\n"
+        f"Models: lumi-thinking={m_think}, lumi-search={m_search}, "
+        f"lumi-builder={m_build}, lumi-reviewer={m_review}"
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -1441,7 +1741,7 @@ def main(argv: list[str]) -> int:
             save_state(state)
     else:
         print(
-            "Usage: lumi_ctl.py [status|low|normal|medium|high|ultra|on|off|serial|paralel|review-packet [ws]|--self-test]",
+            "Usage: lumi_ctl.py [status|low|normal|medium|high|ultra|on|off|serial|paralel|review-packet [ws]|digest [--max-bytes N] [file|-]|--self-test]",
             file=sys.stderr,
         )
         return 2

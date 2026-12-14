@@ -72,7 +72,10 @@ TEST_CMD_PATTERNS = [
     re.compile(r"^make\s+(?:-C\s+\S+\s+)?(?:test|check|lint|build)\b", re.IGNORECASE),
     re.compile(r"^(?:[^\s;&|]+[\\/])?godot(?:[\w.-]*)(?:\.exe)?\s(?!.*(?:--version|--help)(?=\s|$))(?:.*--headless(?=\s|$)|.*(?:gdunit|gut_cmdln|\bgut\b))", re.IGNORECASE),
     re.compile(r"^(?:[^\s;&|]+[\\/])?typst(?:\.exe)?\s+compile(?=\s)(?!.*(?:--version|--help)(?=\s|$))", re.IGNORECASE),
-    re.compile(r"^(?:(?:node|bun|deno)(?:\.exe)?\s+)?[\"']?(?:[^\s\"';&|]+[\\/])?design-(?:loop|snapshot)\.mjs[\"']?(?!.*(?:--help|--version)(?=\s|$))(?:\s|$)", re.IGNORECASE),
+    re.compile(
+        r"^(?:(?:node|bun|deno)(?:\.exe)?\s+)?(?:(?:[^\s\"';&|]+[\\/])?design-(?:loop|snapshot)\.mjs|\"(?:[^\s\"';&|]+[\\/])?design-(?:loop|snapshot)\.mjs\"|'(?:[^\s\"';&|]+[\\/])?design-(?:loop|snapshot)\.mjs')(?!.*(?:--help|--version)(?=\s|$))(?:\s|$)",
+        re.IGNORECASE,
+    ),
     re.compile(r"^(?:[^\s;&|]+[\\/])?blender(?:\.exe)?(?=\s)(?!.*(?:--version|--help)(?=\s|$))(?=.*\s(?:-b|--background)(?=\s|$)).*\s(?:--python(?:-expr)?|-P)(?:\s+\S|=\S)", re.IGNORECASE),
     re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:(?:[^\s\"';&|]+[\\/])?install\.py|\"(?:[^\s\"';&|]+[\\/])?install\.py\"|'(?:[^\s\"';&|]+[\\/])?install\.py')(?=\s)(?!.*(?:--help|--version)(?=\s|$)).*--verify(?=\s|$)", re.IGNORECASE),
 ]
@@ -375,10 +378,28 @@ def is_readonly_shell_command(cmd: str) -> bool:
         verb_base = verb[:-4] if verb.endswith(".exe") else verb
 
         if verb_base in ("python", "python3", "py"):
-            if len(tokens) >= 2 and not tokens[1].startswith("-"):
-                script_base = os.path.basename(tokens[1].replace("\\", "/")).lower()
+            arg_idx = 1
+            if len(tokens) > 2 and tokens[1] == "-B":
+                arg_idx = 2
+            if len(tokens) > arg_idx and not tokens[arg_idx].startswith("-"):
+                script_base = os.path.basename(tokens[arg_idx].replace("\\", "/")).lower()
                 if script_base == "lumi_ctl.py":
-                    if len(tokens) == 2 or tokens[2].lower() in ("status", "review-packet", "digest"):
+                    sub = tokens[arg_idx + 1].lower() if len(tokens) > arg_idx + 1 else ""
+                    if not sub or sub in (
+                        "status",
+                        "low",
+                        "normal",
+                        "medium",
+                        "high",
+                        "ultra",
+                        "on",
+                        "off",
+                        "serial",
+                        "paralel",
+                        "parallel",
+                        "review-packet",
+                        "digest",
+                    ):
                         continue
             return False
 
@@ -419,6 +440,22 @@ def is_readonly_shell_command(cmd: str) -> bool:
         if verb_base not in READONLY_CMD_VERBS:
             return False
     return True
+
+
+def _is_artifact_path(target_path: str, artifact_dir: str) -> bool:
+    if not target_path:
+        return False
+    try:
+        real_target = Path(os.path.realpath(os.path.expanduser(target_path)))
+    except Exception:
+        return False
+    allowed_roots = [Path(os.path.realpath(Path.home() / ".gemini" / "antigravity" / "brain"))]
+    if artifact_dir:
+        try:
+            allowed_roots.append(Path(os.path.realpath(os.path.expanduser(artifact_dir))))
+        except (OSError, ValueError, TypeError) as exc:
+            sys.stderr.write(f"[Lumitome Artifact Path Check] {exc}\n")
+    return any(real_target.is_relative_to(root) for root in allowed_roots)
 
 
 def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
@@ -468,9 +505,7 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     if tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
-        norm_path = target_path.replace("\\", "/")
-        norm_artifact = artifact_dir.replace("\\", "/")
-        if (norm_artifact and norm_path.startswith(norm_artifact)) or "/.gemini/antigravity/brain/" in norm_path:
+        if _is_artifact_path(target_path, artifact_dir):
             return {"decision": "allow"}
         return {
             "decision": "deny",
@@ -499,6 +534,15 @@ def classify_verification_command(cmd: str) -> str | None:
     s = (cmd or "").strip()
     if not s:
         return None
+    if any(c in s for c in ("\n", "\r")):
+        return None
+    # Reject single pipe `|` (not `||`), background `&` (not `&&` or fd redirect `2>&1`), and `||` fallbacks
+    if re.search(r"(?<!\|)\|(?!\|)", s) or "||" in s:
+        return None
+    if re.search(r"(?<![>&])&(?![&])", s):
+        return None
+    if re.search(r"(?:^|\s)(?:--help|--version)(?=\s|$)", s):
+        return None
     if re.search(r"(?:\|\||;)\s*(?:true\b|:(?:\s|$|;|\||&))", s, re.IGNORECASE):
         return None
     if is_readonly_shell_command(s):
@@ -506,24 +550,33 @@ def classify_verification_command(cmd: str) -> str | None:
         if not re.search(r"\blumi_ctl\.py\s+--self-test\b", s):
             return None
 
-    raw_segments = re.split(r"(?:&&|\|\||;)", s)
+    parts = re.split(r"(&&|;)", s)
     has_test = False
     has_syntax = False
+    prev_op = ""
 
-    for seg in raw_segments:
-        seg = seg.strip()
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            prev_op = part.strip()
+            continue
+        seg = part.strip()
         if not seg:
             continue
         while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", seg):
             seg = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", "", seg, count=1)
         seg_lower = seg.lower()
+        if prev_op == ";" and (has_test or has_syntax):
+            # A trailing command after `;` overwrites the exit code of the verification run
+            if not any(p.search(seg) for p in TEST_CMD_PATTERNS):
+                if has_test or not any(p.search(seg) for p in SYNTAX_CMD_PATTERNS):
+                    return None
         if seg_lower.startswith("cd ") or seg_lower == "cd":
             continue
 
         matched_t = any(p.search(seg) for p in TEST_CMD_PATTERNS)
         if matched_t:
             has_test = True
-            break
+            continue
 
         matched_s = any(p.search(seg) for p in SYNTAX_CMD_PATTERNS)
         if matched_s:
@@ -583,9 +636,7 @@ def handle_post_tool_use(payload: dict) -> dict:
             return {}
         target_path = str(args.get("Path") or "")
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
-        norm_path = target_path.replace("\\", "/")
-        norm_artifact = artifact_dir.replace("\\", "/")
-        if (norm_artifact and norm_path.startswith(norm_artifact)) or "/.gemini/antigravity/brain/" in norm_path:
+        if _is_artifact_path(target_path, artifact_dir):
             return {}
         
         base_lower = os.path.basename(target_path).lower()
@@ -612,6 +663,28 @@ def handle_post_tool_use(payload: dict) -> dict:
 
 MAX_GATE_RETRIES = 3
 VERDICT_RE = re.compile(r"(?:^|\n|content=)\s*(?:\*\*|`)?VERDICT(?:\*\*|`)?:\s*(PASS|FAIL)\b(?!\s*\|)", re.IGNORECASE)
+_BLOCKED_EMPTY_RE = re.compile(r"^(?:-+\s*)?(?:tidak\s+ada|none|n/?a|nihil|kosong|-)\.?$", re.IGNORECASE)
+
+
+def _has_real_blocked(content: str) -> bool:
+    lines = content.splitlines()
+    for idx, line in enumerate(lines):
+        m = re.match(r"^\s*BLOCKED:\s*(.*)$", line)
+        if not m:
+            continue
+        rest = m.group(1).strip()
+        if rest:
+            if not _BLOCKED_EMPTY_RE.match(rest):
+                return True
+        else:
+            for nxt in lines[idx + 1:]:
+                nxt_s = nxt.strip()
+                if not nxt_s:
+                    continue
+                if not _BLOCKED_EMPTY_RE.match(nxt_s):
+                    return True
+                break
+    return False
 
 
 def handle_stop(payload: dict, state: dict, session: str) -> dict:
@@ -709,7 +782,11 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
                 last_reviewer_idx = i
 
             if last_builder_idx != -1 and i > last_builder_idx:
-                if row.get("type") == "SYSTEM_MESSAGE" and "BLOCKED:" in str(row.get("content", "")):
+                if (
+                    row.get("type") == "SYSTEM_MESSAGE"
+                    and row.get("source") != "SYSTEM_SDK"
+                    and _has_real_blocked(str(row.get("content") or ""))
+                ):
                     has_blocked = True
 
         if last_builder_idx != -1 and not has_blocked:
@@ -737,17 +814,19 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
 
             # Verdict Gate (Fail-Closed for 1-axis & 2-axis parallel)
             fail_detected = False
+            pass_msg_count = 0
             for row in turn_rows[last_builder_idx + 1:]:
                 if row.get("type") == "SYSTEM_MESSAGE" and row.get("source") != "SYSTEM_SDK":
                     c_text = str(row.get("content") or "")
-                    matches = VERDICT_RE.findall(c_text)
-                    for m_val in matches:
-                        if m_val.upper() == "FAIL":
-                            fail_detected = True
+                    matches = [m_val.upper() for m_val in VERDICT_RE.findall(c_text)]
+                    if "FAIL" in matches:
+                        fail_detected = True
+                    elif "PASS" in matches:
+                        pass_msg_count += 1
 
+            mode_key = state.get("mode", "normal")
+            label = MODES.get(mode_key, MODES["normal"])["label"]
             if fail_detected:
-                mode_key = state.get("mode", "normal")
-                label = MODES.get(mode_key, MODES["normal"])["label"]
                 return {
                     "decision": "continue",
                     "reason": (
@@ -757,8 +836,26 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
                         f"(iterasi {gate_retries + 1}/{MAX_GATE_RETRIES})."
                     ),
                 }
-    except Exception:
-        pass
+            if pass_msg_count == 0:
+                return {
+                    "decision": "continue",
+                    "reason": (
+                        f"[Lumitome Verdict Gate ({label})] Reviewer belum memberikan verdict eksplisit "
+                        f"(VERDICT: PASS atau VERDICT: FAIL). Minta 'lumi-reviewer' menyelesaikan audit dan "
+                        f"menulis VERDICT: PASS atau VERDICT: FAIL (iterasi {gate_retries + 1}/{MAX_GATE_RETRIES})."
+                    ),
+                }
+            if mode_key in ("high", "ultra") and pass_msg_count < 2:
+                return {
+                    "decision": "continue",
+                    "reason": (
+                        f"[Lumitome Verdict Gate ({label})] Mode {label} mewajibkan 2 reviewer paralel "
+                        f"([Standards] & [Spec]) yang keduanya memberikan VERDICT: PASS "
+                        f"(baru ditemukan {pass_msg_count}/2; iterasi {gate_retries + 1}/{MAX_GATE_RETRIES})."
+                    ),
+                }
+    except Exception as exc:
+        sys.stderr.write(f"[Lumitome Stop Hook Error] {exc}\n")
 
     return {"decision": "allow"}
 

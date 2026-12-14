@@ -89,7 +89,7 @@ Jalankan perintah berikut di terminal Anda:
 | :--- | :---: | :--- | :--- |
 | **agikit-loopdesign** | 10 | - | Desain UI iteratif, design tokens, dan taste-skill anti-slop |
 | **lumi-cad-sipil** | 7 | - | CAD parametrik, build123d, DXF, dan DFM manufaktur |
-| **lumi-fullstack-rust** | 8 | `lumitome-codemem` | Arsitektur Rust, fast-anything, OWASP security & stack diagram |
+| **lumi-fullstack-rust** | 8 | - | Arsitektur Rust, fast-anything, OWASP security & stack diagram |
 | **lumi-gamedev-godot** | 27 | - | Godot 4.7 gamedev (2D/3D, shader, AI, network & testing) |
 | **lumi-motion-3d** | 10 | `lumi-motion-3d_lumi-rust-blender` | Blender 3D, GSAP, Remotion video & motionmaxxing |
 | **lumi-office-kuliah** | 9 | - | Akademik Indonesia (EYD V, tesis), presentasi & dokumen |

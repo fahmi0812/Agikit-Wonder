@@ -28,18 +28,56 @@ DOMAIN_ALIASES = {
 STOPWORDS = {"dan", "yang", "untuk", "di", "ke", "dari", "dengan", "buat", "bikin", "the", "and", "for", "with", "to", "in", "of", "a", "an", "is", "are"}
 
 def parse_frontmatter(content):
-    if not content.startswith("---"):
+    text = content.lstrip("\ufeff")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
         return {}, content
-    parts = content.split("---", 2)
-    if len(parts) < 3:
+    end_idx = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end_idx = i
+            break
+    if end_idx is None:
         return {}, content
-    fm_raw = parts[1]
-    body = parts[2]
+
+    fm_lines = lines[1:end_idx]
+    body = "\n".join(lines[end_idx + 1 :])
     meta = {}
-    for line in fm_raw.splitlines():
-        if ":" in line:
-            k, v = line.split(":", 1)
-            meta[k.strip().lower()] = v.strip().strip('"\'')
+    idx = 0
+    while idx < len(fm_lines):
+        line = fm_lines[idx]
+        if not line.strip() or line.lstrip().startswith("#"):
+            idx += 1
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line)
+        if not m:
+            idx += 1
+            continue
+        key = m.group(1).strip().lower()
+        val_raw = m.group(2).strip()
+        if re.match(r"^[|>][+-]?\d*$", val_raw) or val_raw == "":
+            block_lines = []
+            j = idx + 1
+            while j < len(fm_lines):
+                nxt = fm_lines[j]
+                if not nxt.strip():
+                    block_lines.append("")
+                    j += 1
+                    continue
+                if nxt[0] in (" ", "\t"):
+                    block_lines.append(nxt.strip())
+                    j += 1
+                else:
+                    break
+            meta[key] = " ".join(part for part in block_lines if part).strip()
+            idx = j
+        else:
+            if len(val_raw) >= 2 and (
+                (val_raw[0] == '"' and val_raw[-1] == '"') or (val_raw[0] == "'" and val_raw[-1] == "'")
+            ):
+                val_raw = val_raw[1:-1]
+            meta[key] = val_raw.strip()
+            idx += 1
     return meta, body
 
 def tokenize(text):
@@ -62,7 +100,7 @@ class SkillRouter:
     def _load_skills(self):
         if not self.skills_dir.exists():
             return
-        pattern = "**/skills/*/SKILL.md" if "plugins" in str(self.skills_dir) or self.skills_dir.name == "plugins" else "**/SKILL.md"
+        pattern = "**/skills/*/SKILL.md" if any(self.skills_dir.glob("*/skills/*/SKILL.md")) else "**/SKILL.md"
         raw_skills = []
         for path in self.skills_dir.glob(pattern):
             try:

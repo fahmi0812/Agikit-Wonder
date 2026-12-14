@@ -61,46 +61,20 @@ def main():
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
-                        "tools": [
-                            {
-                                "name": "blender_status",
-                                "description": "Check Blender connection status and MCP bridge info.",
-                                "inputSchema": {
-                                    "type": "object",
-                                    "properties": {}
-                                }
-                            }
-                        ]
+                        "tools": []
                     }
                 }
                 print(json.dumps(resp), flush=True)
             elif method == "tools/call":
-                params = req.get("params", {})
-                if params.get("name") == "blender_status":
-                    home_dir = Path.home()
-                    resp = {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "result": {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": f"Blender Rust MCP shim active. Binary available at {home_dir}/.gemini/antigravity/plugin_data/lumi-motion-3d/bin/rust-blender-mcp."
-                                }
-                            ]
-                        }
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {
+                        "code": -32601,
+                        "message": f"Method {method} not available: rust-blender-mcp binary not found"
                     }
-                    print(json.dumps(resp), flush=True)
-                else:
-                    resp = {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "error": {
-                            "code": -32601,
-                            "message": f"Method {method} not found in fallback mode"
-                        }
-                    }
-                    print(json.dumps(resp), flush=True)
+                }
+                print(json.dumps(resp), flush=True)
         except Exception as e:
             sys.stderr.write(f"[blender_mcp_shim] error: {e}\n")
 
