@@ -177,8 +177,9 @@ MODES = {
         "rigor": (
             "Thinking kelas Carbon (`pro`) buat analisis arsitektur, kontrak I/O, & strategi test. "
             "Builder wajib Repro-Before-Edit untuk bugfix + jalankan seluruh test/lint terkait + bukti FACT. "
-            "Reviewer kelas Carbon (`pro`) WAJIB 2 sumbu paralel: `[Reviewer-Standards]` (lint/safety/konvensi) "
-            "|| `[Reviewer-Spec]` (kesetiaan terhadap acceptance criteria)."
+            "Reviewer kelas Carbon (`pro`) WAJIB 2 sumbu paralel: `[Reviewer-Spec]` (kesetiaan terhadap acceptance criteria & "
+            "satu-satunya sumbu runner test independen penuh) || `[Reviewer-Standards]` (audit review-packet/diff/lint/safety/konvensi "
+            "tanpa rerun test suite penuh)."
         ),
         "review_axes": "2-axis-parallel",
     },
@@ -202,7 +203,8 @@ MODES = {
             "Search boleh paralel <=3 untuk peta dependensi lengkap. "
             "Builder wajib Repro-Before-Edit + implementasi standar produksi + full test suite & lint + FACT lengkap. "
             "Reviewer kelas Carbon (`pro`) WAJIB 2 sumbu paralel + Adversarial Audit: "
-            "`[Reviewer-Standards & Security]` || `[Reviewer-Spec & Adversarial]`, wajib verifikasi independen."
+            "`[Reviewer-Spec & Adversarial]` (satu-satunya sumbu runner test independen penuh) || "
+            "`[Reviewer-Standards & Security]` (audit review-packet/diff/konvensi/keamanan tanpa rerun test suite penuh)."
         ),
         "review_axes": "2-axis-adversarial",
     },
@@ -1660,6 +1662,165 @@ def run_self_test() -> int:
                     cols = [c.strip() for c in line.split("|")[1:-1]]
                     assert len(cols) >= 3, f"Malformed CATALOG.md row: {line}"
                     assert cols[2] not in ("", ">-", ">", "|-", "|"), f"Empty/unparsed CATALOG.md desc: {line}"
+
+        # Test #29: Layer A Daemon Guard (Anti-LogProgress #208954) & Proteksi #2 Dual-Reviewer Contract
+        from lumi_hook import detect_unbounded_daemon_command
+
+        daemon_positives = (
+            "tail -f app.log",
+            "tail -F app.log",
+            "tail --follow app.log",
+            "tail --follow=name app.log",
+            "tail -n 100 -f app.log",
+            "npm run dev",
+            "pnpm dev",
+            "pnpm run dev",
+            "yarn dev",
+            "bun run dev",
+            "bun dev",
+            "vite",
+            "vite --port 5173",
+            "npx vite",
+            "next dev",
+            "nuxt dev",
+            "astro dev",
+            "remix dev",
+            "nodemon server.js",
+            "watchexec -e py pytest",
+            "cargo watch -x test",
+            "ptw",
+            "pytest-watch",
+            "pytest --watch",
+            "pytest -f",
+            "pytest --looponfail",
+            "vitest --watch",
+            "jest --watch",
+            "jest --watchAll",
+            "docker compose up",
+            "docker-compose up",
+            "cd web && vite",
+            "PORT=3000 npm run dev",
+            "timeout 0 npm run dev",
+            'bash -c "tail -f x.log"',
+            "tail -f x.log # --help",
+            "exec tail -f x.log",
+            "exec -a mytail -c -l tail -f x.log",
+            "bash -c 'tail -f x.log' --help",
+        )
+        for d_cmd in daemon_positives:
+            d_reason = detect_unbounded_daemon_command(d_cmd)
+            assert d_reason is not None and d_reason.strip(), f"Daemon command NOT blocked: {d_cmd!r}"
+
+        daemon_negatives = (
+            "timeout 10 npm run dev",
+            "timeout -k 5 30s vite",
+            "timeout --signal=TERM 5s tail -f app.log",
+            'rg "npm run dev"',
+            'grep "tail -f"',
+            'echo "vite"',
+            'git commit -m "fix npm run dev"',
+            'git commit -m "fix; tail -f && vite"',
+            "npm run dev --help",
+            "vite --version",
+            "vitest --once",
+            "vitest --run",
+            "vitest --watch=false",
+            "jest --watchAll=false",
+            "vitest run",
+            "vite build",
+            "npx vite build",
+            "vite preview --help",
+            "next build",
+            "docker compose up -d",
+            "docker compose up --detach",
+            "tail -n 20 app.log",
+            "pytest -rf",
+            "pytest --ff",
+            "cargo test",
+            "bash --help -c 'tail -f x.log'",
+        )
+        for ok_cmd in daemon_negatives:
+            d_reason = detect_unbounded_daemon_command(ok_cmd)
+            assert d_reason is None, f"False positive daemon block on {ok_cmd!r}: {d_reason}"
+
+        # Session & IsDaemon Matrix across orchestrator, subagent, swarm, and enabled=False
+        st_on_m = {"enabled": True, "mode": "normal", "flow": "serial", "conv_injected": {}}
+        st_off_m = {"enabled": False, "mode": "normal", "flow": "serial", "conv_injected": {}}
+        for sess_name, st_cfg in (
+            ("orchestrator", st_on_m),
+            ("subagent", st_on_m),
+            ("swarm", st_on_m),
+            ("orchestrator", st_off_m),
+        ):
+            for bad_daemon_cmd in ("tail -f app.log", "npm run dev"):
+                res_blk = handle_pre_tool_use(
+                    {"toolCall": {"name": "run_command", "args": {"CommandLine": bad_daemon_cmd}}},
+                    st_cfg,
+                    sess_name,
+                )
+                assert res_blk.get("decision") == "deny" and "Daemon Guard" in res_blk.get("reason", ""), (
+                    f"Daemon Guard bypassed for session={sess_name} enabled={st_cfg['enabled']} cmd={bad_daemon_cmd!r}: {res_blk}"
+                )
+
+        for is_d_val in (True, "true", "TRUE"):
+            for d_args in (
+                {"CommandLine": "python3 -m http.server 8000", "IsDaemon": is_d_val},
+                {"CommandLine": "timeout 10 npm run dev", "IsDaemon": is_d_val},
+            ):
+                res_id = handle_pre_tool_use(
+                    {"toolCall": {"name": "run_command", "args": d_args}},
+                    st_on_m,
+                    "subagent",
+                )
+                assert res_id.get("decision") == "deny" and "LogProgress (#208954)" in res_id.get("reason", ""), (
+                    f"IsDaemon={is_d_val!r} allowed on {d_args}: {res_id}"
+                )
+
+        res_tail_ok = handle_pre_tool_use(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "tail -n 20 app.log"}}},
+            st_on_m,
+            "orchestrator",
+        )
+        assert res_tail_ok.get("decision") == "allow", f"tail -n 20 denied for orchestrator: {res_tail_ok}"
+
+        # Anti-ReDoS O(N) benchmark at N=20000 spaces (>= 7 probes < 0.05s each)
+        sp20k = " " * 20000
+        redos_probes = (
+            ("tail" + sp20k + " -f app.log", True),
+            ("vite" + sp20k + " --port 5173", True),
+            ("npm" + sp20k + " run dev", True),
+            ("pytest" + sp20k + " --watch", True),
+            ("docker" + sp20k + " compose up", True),
+            ("tail" + sp20k + " -n 20 app.log", False),
+            ("vite" + sp20k + " build", False),
+            ("pytest" + sp20k + " -rf", False),
+            ("docker" + sp20k + " compose up -d", False),
+            ("tail -" + "f" * 20000 + "!", False),
+            ("docker compose up -" + "d" * 20000 + "!", True),
+        )
+        for probe_cmd, should_block in redos_probes:
+            t0 = time.perf_counter()
+            got = detect_unbounded_daemon_command(probe_cmd)
+            dt = time.perf_counter() - t0
+            assert (got is not None) is should_block, f"Unexpected ReDoS probe result for {probe_cmd[:30]!r}: {got}"
+            assert dt < 0.05, f"Daemon Guard ReDoS O(N) violation ({dt:.4f}s) on {probe_cmd[:30]!r}"
+
+        # Proteksi #2 contracts: MODES["high"/"ultra"], lumi-reviewer.md, and AGENTS.md <= 3584 bytes
+        assert "[Reviewer-Spec]" in MODES["high"]["rigor"]
+        assert "[Reviewer-Standards]" in MODES["high"]["rigor"]
+        assert "tanpa rerun test suite penuh" in MODES["high"]["rigor"]
+        assert "[Reviewer-Spec & Adversarial]" in MODES["ultra"]["rigor"]
+        assert "[Reviewer-Standards & Security]" in MODES["ultra"]["rigor"]
+        assert "tanpa rerun test suite penuh" in MODES["ultra"]["rigor"]
+
+        reviewer_md = (plugin_root / "agents" / "lumi-reviewer.md").read_text(encoding="utf-8")
+        assert "[Reviewer-Spec]" in reviewer_md and "[Reviewer-Standards]" in reviewer_md
+        assert "DILARANG" in reviewer_md and "double-run" in reviewer_md
+
+        agents_bytes = (plugin_root / "rules" / "AGENTS.md").read_bytes()
+        assert len(agents_bytes) <= 3584, f"AGENTS.md exceeds 3584 bytes: {len(agents_bytes)}"
+        agents_text = agents_bytes.decode("utf-8")
+        assert "tanpa rerun test" in agents_text and "satu-satunya runner test independen" in agents_text
 
     print("SELF_TEST_OK")
     return 0

@@ -8,6 +8,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
+from typing import Optional
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -97,6 +98,17 @@ SAFETY_CMD_PATTERNS = [
     re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|~|\$HOME)(\s|$)"),
     re.compile(r"(\.ssh/id_|\.gnupg|\.aws/credentials|\.lumitome/credentials\.json)"),
 ]
+
+# Layer A Daemon Guard token-level anti-ReDoS regexes (O(N), zero nested quantifiers)
+_ENV_ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_TIMEOUT_DUR_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$", re.IGNORECASE)
+_TAIL_SHORT_FOLLOW_RE = re.compile(r"^-[A-EG-Za-eg-z0-9]*[fF][A-Za-z0-9]*$")
+_TAIL_LONG_FOLLOW_RE = re.compile(r"^--follow(?:=(?:name|descriptor))?$")
+_PYTEST_SHORT_LOOP_RE = re.compile(r"^-[fqvxs]+$")
+_WATCH_FLAG_ON_RE = re.compile(r"^--watch(?:=(?:true|1))?$", re.IGNORECASE)
+_WATCH_ALL_FLAG_ON_RE = re.compile(r"^--watchall(?:=(?:true|1))?$", re.IGNORECASE)
+_WATCH_FLAG_OFF_RE = re.compile(r"^--watch(?:all)?=(?:false|0)$", re.IGNORECASE)
+_DETACH_SHORT_FLAG_RE = re.compile(r"^-[A-Za-ce-z]*d[A-Za-z]*$")
 
 
 def _parse_invocation_num(val) -> int:
@@ -458,6 +470,492 @@ def _is_artifact_path(target_path: str, artifact_dir: str) -> bool:
     return any(real_target.is_relative_to(root) for root in allowed_roots)
 
 
+def _split_shell_segments(cmd: str) -> list[str]:
+    """Single-pass O(N) shell segment splitter respecting quotes, escapes, and comments."""
+    if not cmd:
+        return []
+    if not any(ch in cmd for ch in ("'", '"', "\\", "&", "|", ";", "#", "\n", "\r")):
+        stripped = cmd.strip()
+        return [stripped] if stripped else []
+
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(cmd)
+
+    while i < n:
+        ch = cmd[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if in_double:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(cmd[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == "#":
+            at_seg_start = not buf or all(c in (" ", "\t") for c in buf)
+            prev_ws = i > 0 and cmd[i - 1] in (" ", "\t")
+            if at_seg_start or prev_ws:
+                while i < n and cmd[i] not in ("\n", "\r"):
+                    i += 1
+                continue
+
+        if ch in ("\n", "\r", ";"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+            i += 1
+            continue
+
+        if ch == "|":
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+            i += 2 if (i + 1 < n and cmd[i + 1] == "|") else 1
+            continue
+
+        if ch == "&":
+            if i + 1 < n and cmd[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf.clear()
+                i += 2
+                continue
+            if i > 0 and cmd[i - 1] in (">", "<"):
+                buf.append(ch)
+                i += 1
+                continue
+            if i + 1 < n and cmd[i + 1] == ">":
+                buf.append("&>")
+                i += 2
+                continue
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _tokenize_segment(seg: str) -> list[str]:
+    """Tokenize a shell segment with fast-path split and shlex fallback."""
+    if not seg:
+        return []
+    if "'" not in seg and '"' not in seg and "\\" not in seg:
+        return seg.split()
+    used_fallback = False
+    try:
+        tokens = shlex.split(seg, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = seg.split()
+        used_fallback = True
+    if used_fallback or os.name == "nt":
+        cleaned: list[str] = []
+        for tok in tokens:
+            if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+                tok = tok[1:-1]
+            elif tok.startswith('"') or tok.startswith("'"):
+                tok = tok.strip('"\'')
+            if tok:
+                cleaned.append(tok)
+        return cleaned
+    return tokens
+
+
+def _norm_verb(tok: str) -> str:
+    """Normalize an executable path/name to its lowercase base verb without Windows extensions."""
+    base = os.path.basename(tok.replace("\\", "/")).lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if base.endswith(ext):
+            return base[: -len(ext)]
+    return base
+
+
+def _skip_flags(arr: list[str], start: int, arg_flags: set[str]) -> int:
+    """Advance index past leading flags (and their arguments when in arg_flags)."""
+    idx = start
+    while idx < len(arr):
+        t = arr[idx]
+        if t == "--":
+            return idx + 1
+        if t.startswith("-"):
+            if "=" not in t and t in arg_flags:
+                idx += 2
+            else:
+                idx += 1
+            continue
+        break
+    return idx
+
+
+def _first_positional(tokens: list[str], start: int, arg_flags: set[str]) -> tuple[int, Optional[str]]:
+    """Return (index, lowercased_token) of the first positional non-flag token starting at `start`."""
+    idx = start
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            return idx, None
+        if tok.startswith("-"):
+            if "=" not in tok and tok in arg_flags:
+                idx += 2
+            else:
+                idx += 1
+            continue
+        return idx, tok.lower()
+    return len(tokens), None
+
+
+def _has_detach_flag(rest: list[str]) -> bool:
+    """Return True if detached flag (-d / --detach / short bundle with d) appears before `--`."""
+    for t in rest:
+        if t == "--":
+            return False
+        if t == "--detach" or t.lower() == "--detach=true" or _DETACH_SHORT_FLAG_RE.match(t):
+            return True
+    return False
+
+
+def _unwrap_segment_tokens(tokens: list[str]) -> tuple[list[str], bool]:
+    """Strip grouping chars, env vars, OS/runner wrappers, and positive timeout guards."""
+    toks = list(tokens)
+    stripped_group = False
+
+    while toks:
+        if toks[0] in ("(", "{"):
+            toks = toks[1:]
+            stripped_group = True
+            continue
+        if toks[0].startswith(("(", "{")):
+            rem = toks[0].lstrip("({")
+            stripped_group = True
+            if rem:
+                toks[0] = rem
+            else:
+                toks = toks[1:]
+            continue
+
+        if toks[-1] in (")", "}"):
+            toks = toks[:-1]
+            continue
+        if stripped_group and toks[-1].endswith((")", "}")):
+            rem_end = toks[-1].rstrip(")}")
+            if rem_end:
+                toks[-1] = rem_end
+            else:
+                toks = toks[:-1]
+            stripped_group = False
+            continue
+
+        if _ENV_ASSIGN_TOKEN_RE.match(toks[0]):
+            toks = toks[1:]
+            continue
+
+        verb = _norm_verb(toks[0])
+
+        if verb in ("timeout", "gtimeout"):
+            idx = _skip_flags(toks, 1, {"-k", "--kill-after", "-s", "--signal"})
+            if idx < len(toks) and _TIMEOUT_DUR_RE.match(toks[idx]):
+                dur_tok = toks[idx]
+                num_str = dur_tok[:-1] if dur_tok[-1].lower() in ("s", "m", "h", "d") else dur_tok
+                try:
+                    dur_val = float(num_str)
+                except ValueError:
+                    dur_val = 0.0
+                if dur_val > 0.0 and idx + 1 < len(toks):
+                    return ([], True)
+                toks = toks[idx + 1 :]
+                continue
+            break
+
+        if verb == "env":
+            idx = _skip_flags(toks, 1, {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+            toks = toks[idx:]
+            continue
+        if verb in ("nohup", "setsid"):
+            toks = toks[1:]
+            continue
+        if verb == "exec":
+            idx = _skip_flags(toks, 1, {"-a"})
+            toks = toks[idx:]
+            continue
+        if verb == "command":
+            if any(t in ("-v", "-V") for t in toks[1:3]):
+                return ([], False)
+            idx = _skip_flags(toks, 1, set())
+            toks = toks[idx:]
+            continue
+        if verb == "nice":
+            idx = _skip_flags(toks, 1, {"-n", "--adjustment"})
+            toks = toks[idx:]
+            continue
+        if verb == "ionice":
+            idx = _skip_flags(toks, 1, {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"})
+            toks = toks[idx:]
+            continue
+        if verb == "stdbuf":
+            idx = _skip_flags(toks, 1, {"-i", "--input", "-o", "--output", "-e", "--error"})
+            toks = toks[idx:]
+            continue
+        if verb == "sudo":
+            idx = _skip_flags(toks, 1, {"-u", "--user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-U"})
+            toks = toks[idx:]
+            continue
+
+        if verb in ("npx", "pnpx", "bunx"):
+            idx = _skip_flags(toks, 1, {"-p", "--package", "-c", "--call", "--shell"})
+            toks = toks[idx:]
+            continue
+
+        if verb == "npm" and len(toks) >= 2:
+            sub_idx = _skip_flags(toks, 1, {"--prefix", "-C", "--workspace", "-w", "--userconfig", "--cache", "--registry", "--loglevel"})
+            if sub_idx < len(toks) and toks[sub_idx].lower() == "exec":
+                idx = _skip_flags(toks, sub_idx + 1, {"-p", "--package", "-w", "--workspace"})
+                toks = toks[idx:]
+                continue
+        if verb in ("pnpm", "yarn") and len(toks) >= 2:
+            sub_idx = _skip_flags(toks, 1, {"--filter", "-F", "--cwd", "-C", "--prefix", "--config", "--registry"})
+            if sub_idx < len(toks) and toks[sub_idx].lower() in ("exec", "dlx"):
+                idx = _skip_flags(toks, sub_idx + 1, {"--package", "-p"})
+                toks = toks[idx:]
+                continue
+        if verb == "bun" and len(toks) >= 2:
+            sub_idx = _skip_flags(toks, 1, {"--cwd", "--config", "-c", "--env-file"})
+            if sub_idx < len(toks) and toks[sub_idx].lower() == "x":
+                idx = _skip_flags(toks, sub_idx + 1, {"--package", "-p"})
+                toks = toks[idx:]
+                continue
+
+        if verb in ("uv", "poetry", "pipenv") and len(toks) >= 2:
+            sub_idx = _skip_flags(toks, 1, {"--directory", "--project", "--python", "-p"})
+            if sub_idx < len(toks) and toks[sub_idx].lower() == "run":
+                idx = _skip_flags(
+                    toks,
+                    sub_idx + 1,
+                    {"--with", "--with-editable", "--with-requirements", "--extra", "--python", "-p", "--directory", "--project", "--env-file"},
+                )
+                toks = toks[idx:]
+                continue
+
+        if verb in ("python", "python3", "py"):
+            idx = 1
+            while idx < len(toks):
+                t = toks[idx]
+                if t == "-m" and idx + 1 < len(toks):
+                    mod_name = toks[idx + 1].lower()
+                    if mod_name == "pytest":
+                        return (["pytest", *toks[idx + 2 :]], False)
+                    if mod_name in ("ptw", "pytest_watch"):
+                        return (["ptw", *toks[idx + 2 :]], False)
+                    break
+                if t.startswith("-"):
+                    if "=" not in t and t in ("-W", "-X", "-Q"):
+                        idx += 2
+                    else:
+                        idx += 1
+                    continue
+                break
+
+        break
+
+    return (toks, False)
+
+
+def detect_unbounded_daemon_command(cmd: str, _depth: int = 0) -> Optional[str]:
+    """Detect unbounded watcher/tail/dev-server commands that hang LogProgress (#208954)."""
+    if not cmd or _depth >= 3:
+        return None
+
+    for seg in _split_shell_segments(cmd):
+        tokens = _tokenize_segment(seg)
+        if not tokens:
+            continue
+        tokens, has_timeout = _unwrap_segment_tokens(tokens)
+        if has_timeout or not tokens:
+            continue
+
+        verb = _norm_verb(tokens[0])
+
+        if verb in ("sh", "bash", "zsh", "dash", "ksh"):
+            for idx in range(1, len(tokens)):
+                tok = tokens[idx]
+                if tok in ("--help", "--version"):
+                    break
+                if tok == "--":
+                    break
+                if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
+                    if idx + 1 < len(tokens):
+                        res = detect_unbounded_daemon_command(tokens[idx + 1], _depth + 1)
+                        if res:
+                            return res
+                    break
+            continue
+
+        if any(tok in ("--help", "--version", "--once", "--run") for tok in tokens):
+            continue
+
+        if verb == "tail":
+            idx = 1
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok == "--":
+                    break
+                if _TAIL_SHORT_FOLLOW_RE.match(tok) or _TAIL_LONG_FOLLOW_RE.match(tok):
+                    return "Perintah `tail` dengan mode follow (`-f`/`-F`/`--follow`) berjalan tanpa batas."
+                if tok in ("-n", "--lines", "-c", "--bytes", "-s", "--sleep-interval", "--pid", "--max-unchanged-stats"):
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+
+        if verb in ("nodemon", "watchexec", "ptw", "pytest-watch"):
+            return f"File watcher `{verb}` berjalan terus-menerus tanpa batas waktu."
+
+        if verb == "npm":
+            sub_idx, sub = _first_positional(tokens, 1, {"--prefix", "-C", "--workspace", "-w", "--userconfig", "--cache", "--registry", "--loglevel"})
+            if sub in ("run", "run-script"):
+                _, script_name = _first_positional(tokens, sub_idx + 1, {"--workspace", "-w"})
+                if script_name == "dev":
+                    return "Perintah `npm run dev` menjalankan dev server tanpa batas waktu."
+            continue
+
+        if verb in ("pnpm", "yarn", "bun"):
+            arg_flags = {"--filter", "-F", "--cwd", "-C", "--prefix", "--config", "--registry", "--env-file"}
+            sub_idx, sub = _first_positional(tokens, 1, arg_flags)
+            if verb == "yarn" and sub == "workspace" and sub_idx + 1 < len(tokens):
+                sub_idx, sub = _first_positional(tokens, sub_idx + 2, arg_flags)
+            if sub == "dev":
+                return f"Perintah `{verb} dev` menjalankan dev server tanpa batas waktu."
+            if sub in ("run", "run-script"):
+                _, script_name = _first_positional(tokens, sub_idx + 1, arg_flags)
+                if script_name == "dev":
+                    return f"Perintah `{verb} run dev` menjalankan dev server tanpa batas waktu."
+            continue
+
+        if verb == "vite":
+            if any(tok in ("-h", "-v", "-V") for tok in tokens[1:]):
+                continue
+            _, sub = _first_positional(tokens, 1, {"--port", "-p", "--host", "--mode", "-m", "--config", "-c", "--base", "--logLevel", "-l", "--outDir"})
+            if sub in ("build", "optimize"):
+                continue
+            return "Perintah `vite` menjalankan dev/preview server tanpa batas waktu."
+
+        if verb in ("next", "nuxt", "astro", "remix"):
+            if any(tok in ("-h", "-v", "-V") for tok in tokens[1:]):
+                continue
+            _, sub = _first_positional(tokens, 1, {"--port", "-p", "--hostname", "-H", "--config", "-c", "--root"})
+            if sub == "dev":
+                return f"Perintah `{verb} dev` menjalankan dev server tanpa batas waktu."
+            continue
+
+        if verb == "cargo":
+            idx = 1
+            cargo_args = {"-Z", "-C", "--manifest-path", "--target-dir", "--color", "--config", "-j", "--jobs"}
+            sub = None
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok == "--":
+                    break
+                if tok.startswith("+"):
+                    idx += 1
+                    continue
+                if tok.startswith("-"):
+                    if "=" not in tok and tok in cargo_args:
+                        idx += 2
+                    else:
+                        idx += 1
+                    continue
+                sub = tok.lower()
+                break
+            if sub == "watch":
+                return "Perintah `cargo watch` berjalan terus-menerus tanpa batas waktu."
+            continue
+
+        if verb == "pytest":
+            for tok in tokens[1:]:
+                if tok == "--":
+                    break
+                if _WATCH_FLAG_ON_RE.match(tok) or tok.lower() == "--looponfail" or (_PYTEST_SHORT_LOOP_RE.match(tok) and "f" in tok[1:]):
+                    return "Perintah `pytest` dengan mode watch/looponfail berjalan tanpa batas waktu."
+            continue
+
+        if verb == "vitest":
+            if any(_WATCH_FLAG_OFF_RE.match(tok) for tok in tokens[1:]):
+                continue
+            _, sub = _first_positional(tokens, 1, {"--config", "-c", "--root", "-r", "--dir", "--mode", "--environment", "--reporter", "--pool"})
+            if sub == "watch" or any(_WATCH_FLAG_ON_RE.match(tok) for tok in tokens[1:]):
+                return "Perintah `vitest` dengan mode watch berjalan tanpa batas waktu."
+            continue
+
+        if verb == "jest":
+            for tok in tokens[1:]:
+                if tok == "--":
+                    break
+                if _WATCH_FLAG_OFF_RE.match(tok):
+                    continue
+                if _WATCH_FLAG_ON_RE.match(tok) or _WATCH_ALL_FLAG_ON_RE.match(tok):
+                    return "Perintah `jest` dengan mode `--watch`/`--watchAll` berjalan tanpa batas waktu."
+            continue
+
+        if verb in ("docker", "podman"):
+            docker_global_args = {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
+            compose_args = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--progress"}
+            sub_idx, sub = _first_positional(tokens, 1, docker_global_args)
+            if sub == "compose":
+                c_idx, c_sub = _first_positional(tokens, sub_idx + 1, compose_args)
+                if c_sub == "up" and not _has_detach_flag(tokens[c_idx + 1 :]):
+                    return f"Perintah `{verb} compose up` tanpa `-d`/`--detach` berjalan foreground tanpa batas waktu."
+            continue
+
+        if verb in ("docker-compose", "podman-compose"):
+            compose_args = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "-H", "--host", "-c", "--context", "--ansi"}
+            c_idx, c_sub = _first_positional(tokens, 1, compose_args)
+            if c_sub == "up" and not _has_detach_flag(tokens[c_idx + 1 :]):
+                return f"Perintah `{verb} up` tanpa `-d`/`--detach` berjalan foreground tanpa batas waktu."
+            continue
+
+    return None
+
+
 def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or "")
@@ -465,7 +963,7 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     if not isinstance(args, dict):
         args = {}
 
-    # Layer A: Global Safety Guard (applies to ALL sessions)
+    # Layer A: Global Safety & Daemon Guard (applies to ALL sessions)
     if tool_name == "run_command":
         cmd = str(args.get("CommandLine") or "")
         for pat in SAFETY_CMD_PATTERNS:
@@ -477,6 +975,28 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
                         "(sudo lokal, rm -rf root/home, atau akses kredensial)."
                     ),
                 }
+        is_daemon_val = args.get("IsDaemon")
+        is_daemon = (is_daemon_val is True) or (
+            isinstance(is_daemon_val, str) and is_daemon_val.strip().lower() == "true"
+        )
+        if is_daemon:
+            return {
+                "decision": "deny",
+                "reason": (
+                    "[Lumitome Daemon Guard] Mode `IsDaemon=True` diblokir untuk mencegah "
+                    "hang LogProgress (#208954). Jalankan perintah non-daemon dengan batas durasi eksplisit, "
+                    "mis. `timeout <durasi> <cmd>`."
+                ),
+            }
+        daemon_reason = detect_unbounded_daemon_command(cmd)
+        if daemon_reason:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"[Lumitome Daemon Guard] {daemon_reason} (cegah hang LogProgress #208954). "
+                    "Gunakan batas durasi eksplisit seperti `timeout <durasi> <cmd>` atau mode one-shot."
+                ),
+            }
     elif tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
         norm_path = os.path.normpath(target_path).replace("\\", "/") if target_path else ""

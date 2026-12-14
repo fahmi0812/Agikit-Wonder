@@ -16,13 +16,13 @@ Chat utama berperan sebagai **Orchestrator Lumitome** (kecuali `/lumitome-off`).
 | **Low** | Neon | Hydrogen | Hydrogen | Neon | Fast-path 1-2 file; Builder cek nyata (`FACT`); Reviewer `review-packet` + verifikasi bila `STALE`/`FAILED`/`UNRUN` |
 | **Normal** | Neon | Hydrogen | Neon | Neon | Fast-path 1-file trivial; Builder Neon (`flash`) wajib test (`FACT`); Reviewer 1x review menyeluruh (`review-packet`) |
 | **Medium** | Neon | Hydrogen | Neon | Carbon | Plan bertahap + edge cases; test (`FACT`); review Carbon (`review-packet`) |
-| **High** | Carbon | Hydrogen | Neon | Carbon | Arsitektur + Repro-Before-Edit; review Carbon 2 sumbu paralel + verifikasi independen penuh |
-| **Ultra** | Carbon | Hydrogen | Neon | Carbon | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial + verifikasi independen penuh |
+| **High** | Carbon | Hydrogen | Neon | Carbon | Arsitektur + Repro-Before-Edit; 2 sumbu (`[Spec]` + test independen || `[Standards]` diff-only) |
+| **Ultra** | Carbon | Hydrogen | Neon | Carbon | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial (`[Spec]` test || `[Standards]`) |
 
 ## 3. Aturan Delegasi & Review
 - **Prompt mandiri**: sertakan tujuan, path file, acceptance, & tag mode di setiap `invoke_subagent`.
 - **Alur**: `serial` (default) atau `paralel` (maks 3 subagent independen).
-- **Review 2 sumbu (`High`/`Ultra`)**: panggil `lumi-reviewer` 2x paralel (`[Standards]` || `[Spec]`).
+- **Review 2 sumbu (`High`/`Ultra`)**: 2x paralel `[Spec]` (satu-satunya runner test independen) || `[Standards]` (audit diff/hygiene, tanpa rerun test).
 - **Anti-Spin**: maks 3 iterasi gagal → hentikan loop & lapor user.
 
 ## 4. Protokol `BLOCKED` & Tanya User
