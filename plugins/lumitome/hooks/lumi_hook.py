@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lumitome lifecycle hook engine for Antigravity (SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop)."""
 
+import collections
 import datetime
 import json
 import os
@@ -63,11 +64,8 @@ READONLY_CMD_VERBS = {
 READONLY_GIT_SUBS = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files"}
 
 TEST_CMD_PATTERNS = [
-    re.compile(r"^(?:pytest|vitest|jest|mocha|mypy|ruff|eslint|tsc|phpunit|rspec)\b", re.IGNORECASE),
     re.compile(r"^(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|lint|validate|check|build))\b", re.IGNORECASE),
     re.compile(r"^(?:cargo|go)\s+(?:test|check|vet|clippy)\b", re.IGNORECASE),
-    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:-m\s+(?:pytest|unittest|mypy|ruff)\b|(?:[^\s].*?)?(?:lumi_ctl\.py|skill_router\.py)\s+--self-test\b|(?:[^\s].*?)?\btest\w*\.py\b)", re.IGNORECASE),
-    re.compile(r"^(?:node(?:\.exe)?)\s+--test\b", re.IGNORECASE),
     re.compile(r"^(?:deno|flutter|swift|dotnet)\s+(?:test|build)\b", re.IGNORECASE),
     re.compile(r"^(?:\.?[\\/]?mvnw(?:\.cmd)?|mvn|\.?[\\/]?gradlew(?:\.bat)?|gradle)\s+(?:test|check)\b", re.IGNORECASE),
     re.compile(r"^make\s+(?:-C\s+\S+\s+)?(?:test|check|lint|build)\b", re.IGNORECASE),
@@ -78,12 +76,9 @@ TEST_CMD_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(r"^(?:[^\s;&|]+[\\/])?blender(?:\.exe)?(?=\s)(?!.*(?:--version|--help)(?=\s|$))(?=.*\s(?:-b|--background)(?=\s|$)).*\s(?:--python(?:-expr)?|-P)(?:\s+\S|=\S)", re.IGNORECASE),
-    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?(?:(?:[^\s\"';&|]+[\\/])?install\.py|\"(?:[^\s\"';&|]+[\\/])?install\.py\"|'(?:[^\s\"';&|]+[\\/])?install\.py')(?=\s)(?!.*(?:--help|--version)(?=\s|$)).*--verify(?=\s|$)", re.IGNORECASE),
 ]
 
 SYNTAX_CMD_PATTERNS = [
-    re.compile(r"^(?:python3?|py(?:\.exe)?|python\.exe)\s+(?:-B\s+)?-m\s+py_compile\b", re.IGNORECASE),
-    re.compile(r"^(?:node(?:\.exe)?)\s+--check\b", re.IGNORECASE),
     re.compile(r"^(?:bash|sh|zsh)\s+-n\b", re.IGNORECASE),
     re.compile(r"^(?:ruby)\s+-c\b", re.IGNORECASE),
     re.compile(r"^(?:php)\s+-l\b", re.IGNORECASE),
@@ -129,25 +124,62 @@ def emit(obj: dict) -> None:
     sys.stdout.flush()
 
 
-def resolve_workspace(payload: dict) -> str:
+PLUGIN_ROOT_REAL = os.path.realpath(str(Path(__file__).resolve().parent.parent))
+
+
+def resolve_all_workspaces(payload: dict) -> list[str]:
+    roots: list[str] = []
+    seen: set[str] = set()
     ws_list = payload.get("workspacePaths")
-    if isinstance(ws_list, list) and ws_list:
-        cand = str(ws_list[0] or "").strip()
-        if cand and os.path.isdir(cand):
-            return os.path.realpath(cand)
-    tool_call = payload.get("toolCall") or {}
-    args = tool_call.get("args") or {}
-    if isinstance(args, dict):
-        p = str(args.get("Path") or "").strip()
-        if p:
-            p_abs = os.path.abspath(p)
-            d = os.path.dirname(p_abs)
-            if os.path.isdir(d):
-                return os.path.realpath(d)
+    if isinstance(ws_list, list):
+        for item in ws_list:
+            cand = str(item or "").strip()
+            if cand and os.path.isdir(cand):
+                real = os.path.realpath(cand)
+                if real not in seen:
+                    seen.add(real)
+                    roots.append(real)
+    if roots:
+        return roots
     cwd = str(payload.get("cwd") or "").strip()
     if cwd and os.path.isdir(cwd):
-        return os.path.realpath(cwd)
-    return os.path.realpath(os.getcwd())
+        rc = os.path.realpath(cwd)
+        if rc != PLUGIN_ROOT_REAL:
+            return [rc]
+    oc = os.path.realpath(os.getcwd())
+    if oc != PLUGIN_ROOT_REAL:
+        return [oc]
+    return []
+
+
+def resolve_workspace(payload: dict) -> str:
+    roots = resolve_all_workspaces(payload)
+    return roots[0] if roots else ""
+
+
+def _resolve_base_cwd(payload: dict, roots: list[str]) -> str:
+    cwd = str(payload.get("cwd") or "").strip()
+    if cwd and os.path.isdir(cwd):
+        rc = os.path.realpath(cwd)
+        if rc != PLUGIN_ROOT_REAL:
+            return rc
+    return roots[0] if roots else os.path.realpath(os.getcwd())
+
+
+def _match_workspace_root(hint_path: str, roots: list[str], base_cwd: str) -> str:
+    if not roots or not hint_path:
+        return ""
+    try:
+        expanded = os.path.expanduser(hint_path)
+        abs_hint = expanded if os.path.isabs(expanded) else os.path.join(base_cwd, expanded)
+        hint_p = Path(os.path.realpath(abs_hint))
+    except Exception:
+        return ""
+    best = ""
+    for r in roots:
+        if hint_p.is_relative_to(Path(r)) and len(r) > len(best):
+            best = r
+    return best
 
 
 
@@ -272,14 +304,31 @@ def build_user_badge(state: dict, parent_model_name: str) -> str:
 def handle_session_start(payload: dict, state: dict, session: str) -> dict:
     if not state.get("enabled", True) or session != "orchestrator":
         return {}
-    ws = resolve_workspace(payload)
-    home = os.path.realpath(os.path.expanduser("~"))
-    if not ws or ws == home or ws == "/":
+    home_path = Path(os.path.expanduser("~")).resolve()
+    home = os.path.realpath(str(home_path))
+    excluded = {home, "/"}
+    if (
+        len(home_path.parents) >= 3
+        and home_path.parent.name == "profiles"
+        and home_path.parents[1].name == ".antigravity-accounts"
+    ):
+        excluded.add(os.path.realpath(str(home_path.parents[2])))
+    roots = [r for r in resolve_all_workspaces(payload) if r and r not in excluded]
+    if not roots:
         return {}
     try:
         from l3_map import generate_structural_map
         plugin_data = get_state_path().parent
-        l3_text = generate_structural_map(ws, plugin_data, max_lines=100)
+        if len(roots) == 1:
+            l3_text = generate_structural_map(roots[0], plugin_data, max_lines=100, max_bytes=2400)
+        else:
+            sel = roots[:3]
+            per_root_bytes = max(500, 2200 // len(sel))
+            maps = [
+                generate_structural_map(r, plugin_data, max_lines=60, max_bytes=per_root_bytes, write_cache=False)
+                for r in sel
+            ]
+            l3_text = "\n".join(m.rstrip() for m in maps if m)
         return {
             "injectSteps": [
                 {
@@ -302,45 +351,57 @@ def handle_pre_invocation(payload: dict, state: dict, session: str) -> dict:
     parent_model = str(payload.get("modelName") or "")
 
     kind, val = detect_mode_command(last_input)
-    explicit_switch = False
+    explicit_switch = kind is not None
+    state_mutated = False
     if kind == "mode" and val in MODES:
+        if state.get("mode") != val or not state.get("enabled", True):
+            state_mutated = True
         state["mode"] = val
         state["enabled"] = True
-        explicit_switch = True
     elif kind == "enabled":
-        state["enabled"] = val == "on"
-        explicit_switch = True
+        new_en = val == "on"
+        if bool(state.get("enabled", True)) != new_en:
+            state_mutated = True
+        state["enabled"] = new_en
     elif kind == "flow" and val in ("serial", "paralel"):
+        if state.get("flow") != val:
+            state_mutated = True
         state["flow"] = val
-        explicit_switch = True
+
+    conv_injected = state.get("conv_injected")
+    if not isinstance(conv_injected, dict):
+        conv_injected = {}
+        state["conv_injected"] = conv_injected
 
     if not state["enabled"]:
-        if explicit_switch:
-            state["conv_injected"][conv_id] = "off"
-            save_state(state)
-            return {
-                "injectSteps": [
-                    {
-                        "systemMessage": {
-                            "systemMessage": (
-                                "[Lumitome OFF] Mode subagent Lumitome dimatikan. "
-                                "Kamu boleh bekerja langsung tanpa delegasi 4 peran."
-                            ),
-                            "metadata": {
-                                "user_markdown": "> **Lumitome Mode:** `OFF` (kerja langsung tanpa delegasi 4 peran)"
-                            },
-                        }
+        if not explicit_switch:
+            return {}
+        if not state_mutated and conv_injected.get(conv_id) == "off":
+            return {}
+        conv_injected[conv_id] = "off"
+        save_state(state)
+        return {
+            "injectSteps": [
+                {
+                    "systemMessage": {
+                        "systemMessage": (
+                            "[Lumitome OFF] Mode subagent Lumitome dimatikan. "
+                            "Kamu boleh bekerja langsung tanpa delegasi 4 peran."
+                        ),
+                        "metadata": {
+                            "user_markdown": "> **Lumitome Mode:** `OFF` (kerja langsung tanpa delegasi 4 peran)"
+                        },
                     }
-                ]
-            }
-        return {}
+                }
+            ]
+        }
 
     sig = f"{state['mode']}:{state['flow']}:{parent_model}"
-    already = state.get("conv_injected", {}).get(conv_id)
-    if not explicit_switch and already == sig:
+    already = conv_injected.get(conv_id)
+    if not state_mutated and already == sig:
         return {}
 
-    state.setdefault("conv_injected", {})[conv_id] = sig
+    conv_injected[conv_id] = sig
     save_state(state)
 
     step_msg: dict = {"systemMessage": build_protocol_message(state, parent_model)}
@@ -462,6 +523,13 @@ def _is_artifact_path(target_path: str, artifact_dir: str) -> bool:
     except Exception:
         return False
     allowed_roots = [Path(os.path.realpath(Path.home() / ".gemini" / "antigravity" / "brain"))]
+    try:
+        for anc in Path(__file__).resolve().parents:
+            if anc.name == ".gemini":
+                allowed_roots.append(Path(os.path.realpath(anc / "antigravity" / "brain")))
+                break
+    except OSError as exc:
+        sys.stderr.write(f"[Lumitome Artifact Path Check] {exc}\n")
     if artifact_dir:
         try:
             allowed_roots.append(Path(os.path.realpath(os.path.expanduser(artifact_dir))))
@@ -956,7 +1024,9 @@ def detect_unbounded_daemon_command(cmd: str, _depth: int = 0) -> Optional[str]:
     return None
 
 
-def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
+def handle_pre_tool_use(
+    payload: dict, state: Optional[dict] = None, session: Optional[str] = None
+) -> dict:
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or "")
     args = tool_call.get("args") or {}
@@ -1000,13 +1070,19 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     elif tool_name in ("edit_file", "write_file"):
         target_path = str(args.get("Path") or "")
         norm_path = os.path.normpath(target_path).replace("\\", "/") if target_path else ""
-        if re.search(r"(^|/)\.git/(hooks(/|$)|config$)", norm_path):
+        if re.search(r"(^|/)\.git/(hooks(/|$)|config$)", norm_path, re.IGNORECASE):
             return {
                 "decision": "deny",
                 "reason": "[Lumitome TCB Guard] Modifikasi .git/hooks atau .git/config diblokir.",
             }
 
-    if not state.get("enabled", True) or session in ("subagent", "swarm"):
+    if state is None:
+        state = load_state()
+    if not state.get("enabled", True):
+        return {"decision": "allow"}
+    if session is None:
+        session = classify_session(payload)
+    if session in ("subagent", "swarm"):
         return {"decision": "allow"}
 
     # Layer B: Orchestrator Delegation Enforcement
@@ -1050,56 +1126,284 @@ def handle_pre_tool_use(payload: dict, state: dict, session: str) -> dict:
     return {"decision": "allow"}
 
 
+_STRIP_QUOTED_ENV_PREFIX_RE = re.compile(
+    r'^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|\'[^\']*\'|\\.|[^\s"\'\\])*\s+)+'
+)
+
+
+def _split_verification_clauses(cmd: str) -> Optional[list[tuple[str, str]]]:
+    """Single-pass O(N) quote-aware clause splitter returning [(prev_op, seg), ...]."""
+    if not cmd:
+        return []
+    clauses: list[tuple[str, str]] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    prev_op = ""
+    i = 0
+    n = len(cmd)
+
+    while i < n:
+        ch = cmd[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "\\"):
+                buf.append(ch)
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            buf.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        if ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "'", "\\", " ", "\t", ";", "&", "|"):
+            buf.append(ch)
+            buf.append(cmd[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch in ("\n", "\r", "|"):
+            return None
+
+        if ch == "&":
+            if i + 1 < n and cmd[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if not seg:
+                    return None
+                clauses.append((prev_op, seg))
+                buf.clear()
+                prev_op = "&&"
+                i += 2
+                continue
+            if i > 0 and cmd[i - 1] in (">", "<"):
+                buf.append(ch)
+                i += 1
+                continue
+            if i + 1 < n and cmd[i + 1] == ">":
+                buf.append("&>")
+                i += 2
+                continue
+            return None
+
+        if ch == ";":
+            seg = "".join(buf).strip()
+            if seg:
+                clauses.append((prev_op, seg))
+            buf.clear()
+            prev_op = ";"
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    if in_single or in_double:
+        return None
+    tail = "".join(buf).strip()
+    if prev_op == "&&" and not tail:
+        return None
+    if tail:
+        clauses.append((prev_op, tail))
+    return clauses
+
+
+def _tokenize_verification_segment(seg: str) -> Optional[list[str]]:
+    """Single-pass O(N) cross-OS quote-aware tokenizer preserving unquoted Windows backslashes."""
+    if not seg:
+        return []
+    tokens: list[str] = []
+    buf: list[str] = []
+    has_token = False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(seg)
+
+    while i < n:
+        ch = seg[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and i + 1 < n and seg[i + 1] in ('"', "\\"):
+                buf.append(seg[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+
+        if ch in (" ", "\t"):
+            if has_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                has_token = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            has_token = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            has_token = True
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and seg[i + 1] in (" ", "\t", '"', "'"):
+            buf.append(seg[i + 1])
+            has_token = True
+            i += 2
+            continue
+
+        buf.append(ch)
+        has_token = True
+        i += 1
+
+    if in_single or in_double:
+        return None
+    if has_token:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _classify_single_segment(seg: str) -> Optional[str]:
+    tokens = _tokenize_verification_segment(seg)
+    if not tokens:
+        return None
+    if "--help" in tokens or "--version" in tokens:
+        return None
+
+    while tokens and _ENV_ASSIGN_TOKEN_RE.match(tokens[0]):
+        tokens.pop(0)
+    if not tokens:
+        return None
+
+    verb = _norm_verb(tokens[0])
+
+    # 1. Python runners
+    if re.fullmatch(r"python(?:\d+(?:\.\d+)?)?|py", verb):
+        idx = 1
+        while idx < len(tokens):
+            t = tokens[idx]
+            if t == "-c" or (t.startswith("-") and not t.startswith("--") and not t.startswith(("-W", "-X")) and "c" in t[1:]):
+                return None
+            if t == "-m":
+                if idx + 1 >= len(tokens):
+                    return None
+                mod = tokens[idx + 1].lower()
+                if mod in ("pytest", "unittest", "mypy", "ruff"):
+                    return "test"
+                if mod == "py_compile":
+                    return "syntax"
+                return None
+            if t in ("-W", "-X"):
+                if idx + 1 >= len(tokens):
+                    return None
+                idx += 2
+                continue
+            if t.startswith(("-W", "-X")) and len(t) > 2:
+                idx += 1
+                continue
+            if re.fullmatch(r"-[BuEsSOIvq]+", t):
+                idx += 1
+                continue
+            if t.startswith("-"):
+                return None
+            break
+
+        if idx >= len(tokens):
+            return None
+        script_tok = tokens[idx]
+        rest_toks = tokens[idx + 1 :]
+        base = os.path.basename(script_tok.replace("\\", "/")).lower()
+        if base in ("lumi_ctl.py", "skill_router.py") and "--self-test" in rest_toks:
+            return "test"
+        if base == "install.py" and "--verify" in rest_toks:
+            return "test"
+        if re.fullmatch(r"test\w*\.py", base):
+            return "test"
+        return None
+
+    # 2. Direct test/lint binaries
+    if verb in ("pytest", "vitest", "jest", "mocha", "mypy", "ruff", "eslint", "tsc", "phpunit", "rspec"):
+        return "test"
+
+    # 3. Node built-in test/syntax & .mjs fallthrough
+    if verb == "node":
+        for t in tokens[1:]:
+            if t in ("-e", "--eval", "-p", "--print") or (not t.startswith("--") and t.startswith(("-e", "-p"))):
+                return None
+        if "--test" in tokens[1:]:
+            return "test"
+        if "--check" in tokens[1:]:
+            return "syntax"
+
+    # 4. Retained domain regexes
+    clean_seg = _STRIP_QUOTED_ENV_PREFIX_RE.sub("", seg).strip()
+    if any(p.search(clean_seg) for p in TEST_CMD_PATTERNS):
+        return "test"
+    if any(p.search(clean_seg) for p in SYNTAX_CMD_PATTERNS):
+        return "syntax"
+    return None
+
+
 def classify_verification_command(cmd: str) -> str | None:
     s = (cmd or "").strip()
     if not s:
         return None
-    if any(c in s for c in ("\n", "\r")):
-        return None
-    # Reject single pipe `|` (not `||`), background `&` (not `&&` or fd redirect `2>&1`), and `||` fallbacks
-    if re.search(r"(?<!\|)\|(?!\|)", s) or "||" in s:
-        return None
-    if re.search(r"(?<![>&])&(?![&])", s):
-        return None
-    if re.search(r"(?:^|\s)(?:--help|--version)(?=\s|$)", s):
-        return None
     if re.search(r"(?:\|\||;)\s*(?:true\b|:(?:\s|$|;|\||&))", s, re.IGNORECASE):
         return None
     if is_readonly_shell_command(s):
-        # Exception: lumi_ctl.py --self-test is readonly shell command but a valid test command
-        if not re.search(r"\blumi_ctl\.py\s+--self-test\b", s):
+        if not re.search(r"\b(?:lumi_ctl|skill_router)\.py\s+--self-test\b", s):
             return None
 
-    parts = re.split(r"(&&|;)", s)
+    clauses = _split_verification_clauses(s)
+    if not clauses:
+        return None
+
     has_test = False
     has_syntax = False
-    prev_op = ""
 
-    for idx, part in enumerate(parts):
-        if idx % 2 == 1:
-            prev_op = part.strip()
-            continue
-        seg = part.strip()
-        if not seg:
-            continue
-        while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", seg):
-            seg = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+", "", seg, count=1)
-        seg_lower = seg.lower()
+    for prev_op, seg in clauses:
+        tier = _classify_single_segment(seg)
         if prev_op == ";" and (has_test or has_syntax):
-            # A trailing command after `;` overwrites the exit code of the verification run
-            if not any(p.search(seg) for p in TEST_CMD_PATTERNS):
-                if has_test or not any(p.search(seg) for p in SYNTAX_CMD_PATTERNS):
-                    return None
-        if seg_lower.startswith("cd ") or seg_lower == "cd":
+            if tier is None or (has_test and tier != "test"):
+                return None
+
+        toks = _tokenize_verification_segment(seg)
+        if toks and toks[0].lower() == "cd":
             continue
 
-        matched_t = any(p.search(seg) for p in TEST_CMD_PATTERNS)
-        if matched_t:
+        if tier == "test":
             has_test = True
-            continue
-
-        matched_s = any(p.search(seg) for p in SYNTAX_CMD_PATTERNS)
-        if matched_s:
+        elif tier == "syntax":
             has_syntax = True
 
     if has_test:
@@ -1114,40 +1418,63 @@ def is_test_command(cmd: str) -> bool:
 
 
 def handle_post_tool_use(payload: dict) -> dict:
-    """Track ATTESTED / FAILED / STALE runtime witness across all sessions."""
+    """Track ATTESTED / FAILED / STALE runtime witness across all sessions and workspace roots."""
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or "")
     args = tool_call.get("args") or {}
     if not isinstance(args, dict):
         args = {}
 
-    ws = resolve_workspace(payload)
-    if not ws:
-        target_path = str(args.get("Path") or "")
-        if target_path:
-            p_abs = os.path.realpath(target_path)
-            ws = os.path.dirname(p_abs)
-    if not ws:
+    roots = resolve_all_workspaces(payload)
+    if not roots:
         return {}
-
+    base_cwd = _resolve_base_cwd(payload, roots)
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
     if tool_name == "run_command":
         cmd = str(args.get("CommandLine") or "")
-        v_tier = classify_verification_command(cmd)
-        if v_tier:
-            err = str(payload.get("error") or "")
-            existing = load_witness(ws)
-            if v_tier == "syntax" and not err and existing and existing.get("status") == "FAILED":
-                return {}
+        overall_tier = classify_verification_command(cmd)
+        if not overall_tier:
+            return {}
+        clauses = _split_verification_clauses(cmd) or []
+        cur_cwd = base_cwd
+        cwd_changed = False
+        updates: list[tuple[str, str]] = []
+        for _, seg in clauses:
+            toks = _tokenize_verification_segment(seg)
+            if toks and len(toks) == 2 and toks[0].lower() == "cd":
+                target = os.path.expanduser(toks[1])
+                cur_cwd = os.path.realpath(target if os.path.isabs(target) else os.path.join(cur_cwd, target))
+                cwd_changed = True
+                continue
+            seg_tier = _classify_single_segment(seg)
+            if seg_tier in ("test", "syntax"):
+                if cwd_changed:
+                    seg_ws = _match_workspace_root(cur_cwd, roots, base_cwd)
+                else:
+                    seg_ws = _match_workspace_root(base_cwd, roots, base_cwd) or (roots[0] if roots else "")
+                if seg_ws:
+                    updates.append((seg_ws, seg_tier))
+
+        err = str(payload.get("error") or "")
+        merged: dict[str, str] = {}
+        for seg_ws, seg_tier in updates:
+            if merged.get(seg_ws) != "test":
+                merged[seg_ws] = seg_tier
+
+        for seg_ws, seg_tier in merged.items():
+            existing = load_witness(seg_ws)
+            if seg_tier == "syntax" and not err and existing and existing.get("status") == "FAILED":
+                continue
             new_status = "FAILED" if err else "ATTESTED"
             save_witness(
-                ws,
+                seg_ws,
                 {
                     "status": new_status,
-                    "tier": v_tier,
+                    "tier": seg_tier,
                     "command": cmd[:200],
                     "error": err[:200],
-                    "workspace": ws,
+                    "workspace": seg_ws,
                     "updatedAt": now_iso,
                 },
             )
@@ -1158,17 +1485,21 @@ def handle_post_tool_use(payload: dict) -> dict:
         artifact_dir = str(payload.get("artifactDirectoryPath") or "")
         if _is_artifact_path(target_path, artifact_dir):
             return {}
-        
+
         base_lower = os.path.basename(target_path).lower()
         ext_lower = os.path.splitext(base_lower)[1]
         if base_lower in NON_CODE_NAMES or ext_lower in NON_CODE_EXTS:
+            return {}
+
+        ws = _match_workspace_root(target_path, roots, base_cwd)
+        if not ws:
             return {}
 
         witness = load_witness(ws)
         current_status = witness.get("status") if witness else None
         if current_status == "FAILED":
             return {}
-        
+
         stale_status = "STALE"
         stale_reason = f"File diubah setelah test terakhir: {os.path.basename(target_path)}"
         if not witness:
@@ -1207,6 +1538,196 @@ def _has_real_blocked(content: str) -> bool:
     return False
 
 
+def _parse_iso_utc(ts: str) -> Optional[datetime.datetime]:
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        s = ts.strip()
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc)
+    except Exception:
+        return None
+
+
+def _read_last_turn_rows(
+    transcript_path: str, initial_chunk: int = 65536, max_scan_bytes: int = 16777216
+) -> tuple[list[dict], Optional[dict]]:
+    """Read only the last turn from transcript.jsonl using reverse tail-chunk binary scanning."""
+    rev_rows: list[dict] = []
+    user_row: Optional[dict] = None
+    with open(transcript_path, "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        if size <= 0:
+            return ([], None)
+        pos = size
+        chunk_size = initial_chunk
+        total_read = 0
+        carry = b""
+        found_user = False
+
+        while pos > 0 and total_read < max_scan_bytes and not found_user:
+            read_len = min(chunk_size, pos, max_scan_bytes - total_read)
+            pos -= read_len
+            total_read += read_len
+            fh.seek(pos, os.SEEK_SET)
+            data = fh.read(read_len)
+            buf = data + carry
+            parts = buf.split(b"\n")
+            if pos > 0:
+                carry = parts[0]
+                complete_parts = parts[1:]
+            else:
+                carry = b""
+                complete_parts = parts
+
+            for raw_line in reversed(complete_parts):
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                try:
+                    row = json.loads(stripped.decode("utf-8", errors="replace"))
+                except Exception:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("type") == "USER_INPUT" or row.get("source") == "USER_EXPLICIT":
+                    user_row = row
+                    found_user = True
+                    break
+                rev_rows.append(row)
+
+            chunk_size = min(chunk_size * 2, 1048576)
+
+        if not found_user and carry.strip():
+            try:
+                row = json.loads(carry.strip().decode("utf-8", errors="replace"))
+                if isinstance(row, dict):
+                    if row.get("type") == "USER_INPUT" or row.get("source") == "USER_EXPLICIT":
+                        user_row = row
+                    else:
+                        rev_rows.append(row)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                sys.stderr.write(f"[Lumitome Stop Tail] {exc}\n")
+
+    rev_rows.reverse()
+    return (rev_rows, user_row)
+
+
+_SUBAGENT_ID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,})"')
+_CHECKPOINT_PAIR_RE_1 = re.compile(
+    r'"typeName"\s*:\s*"([^"]+)"[^}]*?"conversationId"\s*:\s*"([0-9a-fA-F-]{8,})"'
+)
+_CHECKPOINT_PAIR_RE_2 = re.compile(
+    r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,})"[^}]*?"typeName"\s*:\s*"([^"]+)"'
+)
+
+
+def _update_subagent_map_from_row(
+    row: dict,
+    expected_results: collections.deque,
+    conv_id_to_type: dict[str, str],
+    send_recipients: Optional[set[str]] = None,
+) -> None:
+    tcs = row.get("tool_calls")
+    if isinstance(tcs, list) and tcs:
+        expected_results.clear()
+        for tc in tcs:
+            if not isinstance(tc, dict):
+                continue
+            tc_name = tc.get("name")
+            tc_args = tc.get("args") or {}
+            if not isinstance(tc_args, dict):
+                tc_args = {}
+            if tc_name == "invoke_subagent":
+                tname = str(tc_args.get("TypeName") or "").strip('"')
+                expected_results.append(tname or None)
+            else:
+                expected_results.append(None)
+                if tc_name == "send_message" and send_recipients is not None:
+                    recip = str(tc_args.get("Recipient") or "").strip('"')
+                    if recip:
+                        send_recipients.add(recip)
+    elif row.get("tool") == "invoke_subagent":
+        row_args = row.get("args") or {}
+        tname = str((row_args if isinstance(row_args, dict) else {}).get("TypeName") or "").strip('"')
+        res_obj = row.get("result")
+        cid_direct = str(
+            (res_obj.get("conversationId") if isinstance(res_obj, dict) else None)
+            or row.get("conversationId")
+            or ""
+        ).strip('"')
+        res_str = str(res_obj or row.get("content") or "")
+        if not cid_direct and "Created the following subagent:" in res_str:
+            m = _SUBAGENT_ID_RE.search(res_str)
+            if m:
+                cid_direct = m.group(1)
+        if cid_direct and tname:
+            conv_id_to_type[cid_direct] = tname
+        elif tname:
+            expected_results.append(tname)
+    elif row.get("tool") == "send_message" and send_recipients is not None:
+        row_args = row.get("args") or {}
+        recip = str((row_args if isinstance(row_args, dict) else {}).get("Recipient") or "").strip('"')
+        if recip:
+            send_recipients.add(recip)
+
+    if row.get("type") in ("GENERIC", "TOOL_RESULT") and expected_results:
+        slot_tname = expected_results.popleft()
+        r_content = str(row.get("content") or "")
+        if slot_tname and "Created the following subagent:" in r_content:
+            m = _SUBAGENT_ID_RE.search(r_content)
+            if m:
+                conv_id_to_type[m.group(1)] = slot_tname
+
+
+def _resolve_prior_subagent_types(transcript_path: str, target_ids: set[str]) -> dict[str, str]:
+    if not target_ids or not transcript_path or not os.path.isfile(transcript_path):
+        return {}
+    resolved: dict[str, str] = {}
+    expected_results: collections.deque[Optional[str]] = collections.deque()
+    try:
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                _update_subagent_map_from_row(row, expected_results, resolved)
+                r_content = str(row.get("content") or "")
+                if '"typeName"' in r_content and '"conversationId"' in r_content:
+                    for m in _CHECKPOINT_PAIR_RE_1.finditer(r_content):
+                        if m.group(2) in target_ids:
+                            resolved.setdefault(m.group(2), m.group(1).strip('"'))
+                    for m in _CHECKPOINT_PAIR_RE_2.finditer(r_content):
+                        if m.group(1) in target_ids:
+                            resolved.setdefault(m.group(1), m.group(2).strip('"'))
+    except OSError as exc:
+        sys.stderr.write(f"[Lumitome Stop Prior Subagent Scan] {exc}\n")
+    return {k: v for k, v in resolved.items() if k in target_ids}
+
+
+def _classify_subagent_call(
+    call_name: str, call_args: dict, conv_id_to_type: dict[str, str]
+) -> tuple[bool, bool]:
+    if call_name == "invoke_subagent":
+        tname = str(call_args.get("TypeName") or "").strip('"')
+    elif call_name == "send_message":
+        recip = str(call_args.get("Recipient") or "").strip('"')
+        tname = conv_id_to_type.get(recip, "")
+    else:
+        return (False, False)
+    return (tname == "lumi-builder", tname == "lumi-reviewer")
+
+
 def handle_stop(payload: dict, state: dict, session: str) -> dict:
     if not state.get("enabled", True) or session != "orchestrator":
         return {"decision": "allow"}
@@ -1220,49 +1741,51 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
         return {"decision": "allow"}
 
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-
-        if not lines:
+        turn_rows, user_row = _read_last_turn_rows(transcript_path)
+        if not turn_rows and user_row is None:
             return {"decision": "allow"}
 
-        last_user_idx = -1
-        for idx in range(len(lines) - 1, -1, -1):
-            try:
-                row = json.loads(lines[idx])
-                if row.get("type") == "USER_INPUT" or row.get("source") == "USER_EXPLICIT":
-                    last_user_idx = idx
-                    break
-            except Exception:
-                continue
+        expected_results: collections.deque[Optional[str]] = collections.deque()
+        conv_id_to_type: dict[str, str] = {}
+        send_recipients: set[str] = set()
+        for row in turn_rows:
+            _update_subagent_map_from_row(row, expected_results, conv_id_to_type, send_recipients)
 
-        scan_lines = lines[last_user_idx + 1 :] if last_user_idx >= 0 else lines
-        turn_rows = []
+        unknown_ids = send_recipients - set(conv_id_to_type.keys())
+        if unknown_ids:
+            conv_id_to_type.update(_resolve_prior_subagent_types(transcript_path, unknown_ids))
+
         gate_retries = 0
         last_gate_msg_idx = -1
         has_subagent_after_gate = False
 
-        for i, line in enumerate(scan_lines):
-            try:
-                row = json.loads(line)
-            except Exception:
-                continue
-            turn_rows.append(row)
-            
-            # Check gate retries
+        for i, row in enumerate(turn_rows):
             r_type = row.get("type")
             r_content = str(row.get("content") or "")
             if r_type == "SYSTEM_MESSAGE" and any(k in r_content for k in ("[Lumitome Witness Gate]", "[Lumitome Done-Gate", "[Lumitome Verdict Gate")):
                 gate_retries += 1
-                last_gate_msg_idx = len(turn_rows) - 1
+                last_gate_msg_idx = i
                 has_subagent_after_gate = False
             elif last_gate_msg_idx != -1:
-                # check if invoke_subagent
-                if row.get("tool") == "invoke_subagent" or (
-                    isinstance(row.get("tool_calls"), list)
-                    and any(isinstance(tc, dict) and tc.get("name") == "invoke_subagent" for tc in row["tool_calls"])
-                ):
+                r_tool = row.get("tool")
+                if r_tool == "invoke_subagent":
                     has_subagent_after_gate = True
+                elif r_tool == "send_message":
+                    r_args = row.get("args") or {}
+                    if isinstance(r_args, dict) and str(r_args.get("Recipient") or "").strip('"'):
+                        has_subagent_after_gate = True
+                elif isinstance(row.get("tool_calls"), list):
+                    for tc in row["tool_calls"]:
+                        if not isinstance(tc, dict):
+                            continue
+                        if tc.get("name") == "invoke_subagent":
+                            has_subagent_after_gate = True
+                            break
+                        if tc.get("name") == "send_message":
+                            tc_args = tc.get("args") or {}
+                            if isinstance(tc_args, dict) and str(tc_args.get("Recipient") or "").strip('"'):
+                                has_subagent_after_gate = True
+                                break
 
         if gate_retries >= MAX_GATE_RETRIES:
             return {"decision": "allow"}
@@ -1277,24 +1800,28 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
         for i, row in enumerate(turn_rows):
             is_builder = False
             is_reviewer = False
-            
-            tool = row.get("tool")
-            if tool == "invoke_subagent":
-                tname = str((row.get("args") or {}).get("TypeName") or "").strip('"')
-                if tname == "lumi-builder":
-                    is_builder = True
-                elif tname == "lumi-reviewer":
-                    is_reviewer = True
+
+            tool = str(row.get("tool") or "")
+            if tool in ("invoke_subagent", "send_message"):
+                row_args = row.get("args") or {}
+                b_flag, r_flag = _classify_subagent_call(
+                    tool, row_args if isinstance(row_args, dict) else {}, conv_id_to_type
+                )
+                is_builder = is_builder or b_flag
+                is_reviewer = is_reviewer or r_flag
 
             tcs = row.get("tool_calls")
             if isinstance(tcs, list):
                 for tc in tcs:
-                    if tc.get("name") == "invoke_subagent":
-                        tname = str((tc.get("args") or {}).get("TypeName") or "").strip('"')
-                        if tname == "lumi-builder":
-                            is_builder = True
-                        elif tname == "lumi-reviewer":
-                            is_reviewer = True
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_name = str(tc.get("name") or "")
+                    tc_args = tc.get("args") or {}
+                    b_flag, r_flag = _classify_subagent_call(
+                        tc_name, tc_args if isinstance(tc_args, dict) else {}, conv_id_to_type
+                    )
+                    is_builder = is_builder or b_flag
+                    is_reviewer = is_reviewer or r_flag
 
             if is_builder:
                 last_builder_idx = i
@@ -1310,17 +1837,30 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
                     has_blocked = True
 
         if last_builder_idx != -1 and not has_blocked:
-            ws = resolve_workspace(payload)
-            witness = load_witness(ws)
-            if witness and witness.get("status") in ("STALE", "FAILED"):
-                return {
-                    "decision": "continue",
-                    "reason": (
-                        f"[Lumitome Witness Gate] Status verifikasi terakhir adalah `{witness['status']}` "
-                        f"({witness.get('staleReason') or witness.get('error') or witness.get('command', '')}). "
-                        "Minta 'lumi-builder' menjalankan ulang test/verifikasi sebelum review & selesai."
-                    ),
-                }
+            roots = resolve_all_workspaces(payload)
+            turn_start_dt = (
+                _parse_iso_utc(
+                    str(user_row.get("created_at") or user_row.get("createdAt") or user_row.get("timestamp") or "")
+                )
+                if user_row
+                else None
+            )
+            for r in roots:
+                witness = load_witness(r)
+                if witness and witness.get("status") in ("STALE", "FAILED"):
+                    if len(roots) > 1 and turn_start_dt is not None:
+                        w_dt = _parse_iso_utc(str(witness.get("updatedAt") or ""))
+                        if w_dt is not None and w_dt < turn_start_dt:
+                            continue
+                    ws_label = os.path.basename(r) or r
+                    return {
+                        "decision": "continue",
+                        "reason": (
+                            f"[Lumitome Witness Gate] [workspace: {ws_label}] Status verifikasi terakhir adalah `{witness['status']}` "
+                            f"({witness.get('staleReason') or witness.get('error') or witness.get('command', '')}). "
+                            "Minta 'lumi-builder' menjalankan ulang test/verifikasi sebelum review & selesai."
+                        ),
+                    }
             if last_reviewer_idx < last_builder_idx:
                 mode_key = state.get("mode", "normal")
                 label = MODES.get(mode_key, MODES["normal"])["label"]
@@ -1395,6 +1935,12 @@ def main() -> int:
         if inv_num > 0 and detect_mode_command(last_input) == (None, None):
             emit({})
             return 0
+    elif event == "PostToolUse":
+        emit(handle_post_tool_use(payload))
+        return 0
+    elif event == "PreToolUse":
+        emit(handle_pre_tool_use(payload))
+        return 0
 
     state = load_state()
     session = classify_session(payload)
@@ -1403,10 +1949,6 @@ def main() -> int:
         emit(handle_session_start(payload, state, session))
     elif event == "PreInvocation":
         emit(handle_pre_invocation(payload, state, session))
-    elif event == "PreToolUse":
-        emit(handle_pre_tool_use(payload, state, session))
-    elif event == "PostToolUse":
-        emit(handle_post_tool_use(payload))
     elif event == "Stop":
         emit(handle_stop(payload, state, session))
     else:

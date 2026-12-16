@@ -57,16 +57,70 @@ def run_noop_mcp() -> int:
     return 0
 
 
-def main() -> int:
-    bin_path = sys.argv[1] if len(sys.argv) >= 2 else ""
-    if not bin_path or not os.path.isfile(bin_path):
-        home_bin = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin" / "fastsh.exe"
-        if home_bin.is_file():
-            bin_path = str(home_bin)
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGTERM)
         else:
-            cand = shutil.which("fastsh")
-            if cand:
-                bin_path = cand
+            proc.terminate()
+    except ProcessLookupError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"[fastsh_shim] terminate warning: {exc}\n")
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"[fastsh_shim] pid {proc.pid} did not exit in 2s; escalating kill\n")
+    except OSError as exc:
+        sys.stderr.write(f"[fastsh_shim] wait warning: {exc}\n")
+    try:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+            )
+    except ProcessLookupError:
+        return
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"[fastsh_shim] kill warning: {exc}\n")
+
+
+def _resolve_fastsh_bin(arg_path: str) -> str:
+    candidates: list[str] = []
+    env_pd = os.environ.get("PLUGIN_DATA", "").strip()
+    if env_pd:
+        candidates.append(str(Path(env_pd) / "bin" / "fastsh.exe"))
+    if arg_path:
+        candidates.append(arg_path)
+        if not arg_path.endswith(".exe"):
+            candidates.append(arg_path + ".exe")
+    for anc in Path(__file__).resolve().parents:
+        if anc.name == ".gemini":
+            candidates.append(
+                str(anc / "antigravity" / "plugin_data" / "lumitome" / "bin" / "fastsh.exe")
+            )
+            break
+    candidates.append(
+        str(Path.home() / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin" / "fastsh.exe")
+    )
+    which_bin = shutil.which("fastsh")
+    if which_bin:
+        candidates.append(which_bin)
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def main() -> int:
+    arg_path = sys.argv[1] if len(sys.argv) >= 2 else ""
+    bin_path = _resolve_fastsh_bin(arg_path)
 
     env_flag = os.environ.get("LUMI_FASTSH", "")
     enabled = (
@@ -87,22 +141,36 @@ def main() -> int:
     except Exception:
         err_fh = subprocess.DEVNULL
 
-    proc = subprocess.Popen([bin_path, "mcp"], stdin=sys.stdin, stdout=sys.stdout, stderr=err_fh)
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [bin_path, "mcp"],
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=err_fh,
+            start_new_session=(os.name != "nt"),
+        )
 
-    def _forward_signal(signum, frame):
-        try:
-            proc.send_signal(signum)
-        except Exception:
-            pass
+        def _forward_signal(_signum, _frame):
+            if proc is not None:
+                _terminate_process_tree(proc)
 
-    for sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
-        if sig is not None:
+        for sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
+            if sig is not None:
+                try:
+                    signal.signal(sig, _forward_signal)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    sys.stderr.write(f"[fastsh_shim] signal setup skipped: {exc}\n")
+
+        return proc.wait()
+    finally:
+        if proc is not None:
+            _terminate_process_tree(proc)
+        if err_fh is not subprocess.DEVNULL:
             try:
-                signal.signal(sig, _forward_signal)
-            except Exception:
-                pass
-
-    return proc.wait()
+                err_fh.close()
+            except OSError as exc:
+                sys.stderr.write(f"[fastsh_shim] log close warning: {exc}\n")
 
 
 if __name__ == "__main__":

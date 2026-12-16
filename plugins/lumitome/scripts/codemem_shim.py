@@ -67,15 +67,71 @@ def run_noop_mcp() -> int:
     return 0
 
 
-def main() -> int:
-    bin_path = sys.argv[1] if len(sys.argv) >= 2 else ""
-    if not bin_path or not os.path.isfile(bin_path):
-        if bin_path and os.path.isfile(bin_path + ".exe"):
-            bin_path = bin_path + ".exe"
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGTERM)
         else:
-            cand = shutil.which("codebase-memory-mcp")
-            if cand:
-                bin_path = cand
+            proc.terminate()
+    except ProcessLookupError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"[codemem_shim] terminate warning: {exc}\n")
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"[codemem_shim] pid {proc.pid} did not exit in 2s; escalating kill\n")
+    except OSError as exc:
+        sys.stderr.write(f"[codemem_shim] wait warning: {exc}\n")
+    try:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+            )
+    except ProcessLookupError:
+        return
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"[codemem_shim] kill warning: {exc}\n")
+
+
+def _resolve_codemem_bin(arg_path: str) -> str:
+    bin_name = "codebase-memory-mcp.exe" if os.name == "nt" else "codebase-memory-mcp"
+    candidates: list[str] = []
+    env_pd = os.environ.get("PLUGIN_DATA", "").strip()
+    if env_pd:
+        candidates.append(str(Path(env_pd) / "bin" / bin_name))
+    if arg_path:
+        candidates.append(arg_path)
+        if not arg_path.endswith(".exe"):
+            candidates.append(arg_path + ".exe")
+    for anc in Path(__file__).resolve().parents:
+        if anc.name == ".gemini":
+            candidates.append(
+                str(anc / "antigravity" / "plugin_data" / "lumitome" / "bin" / bin_name)
+            )
+            break
+    candidates.append(
+        str(Path.home() / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin" / bin_name)
+    )
+    which_bin = shutil.which("codebase-memory-mcp")
+    if which_bin:
+        candidates.append(which_bin)
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def main() -> int:
+    arg_path = sys.argv[1] if len(sys.argv) >= 2 else ""
+    bin_path = _resolve_codemem_bin(arg_path)
     env_flag = os.environ.get("LUMI_CODEMEM", "")
     in_git = find_git_root(os.getcwd()) is not None
     enabled = (
@@ -96,23 +152,35 @@ def main() -> int:
     except Exception:
         err_fh = subprocess.DEVNULL
 
-    proc = subprocess.Popen([bin_path], stdin=sys.stdin, stdout=sys.stdout, stderr=err_fh)
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [bin_path],
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=err_fh,
+            start_new_session=(os.name != "nt"),
+        )
 
-    def _forward_sig(signum, _frame):
-        try:
-            proc.terminate()
-        except Exception:
-            pass
+        def _forward_sig(_signum, _frame):
+            if proc is not None:
+                _terminate_process_tree(proc)
 
-    signal.signal(signal.SIGINT, _forward_sig)
-    signal.signal(signal.SIGTERM, _forward_sig)
-    code = proc.wait()
-    if err_fh is not subprocess.DEVNULL:
-        try:
-            err_fh.close()
-        except Exception:
-            pass
-    return code
+        for sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
+            if sig is not None:
+                try:
+                    signal.signal(sig, _forward_sig)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    sys.stderr.write(f"[codemem_shim] signal setup skipped: {exc}\n")
+        return proc.wait()
+    finally:
+        if proc is not None:
+            _terminate_process_tree(proc)
+        if err_fh is not subprocess.DEVNULL:
+            try:
+                err_fh.close()
+            except OSError as exc:
+                sys.stderr.write(f"[codemem_shim] log close warning: {exc}\n")
 
 
 if __name__ == "__main__":

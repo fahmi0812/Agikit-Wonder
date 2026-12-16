@@ -4,11 +4,13 @@
 
 # Agikit-Wonder
 
-Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 plugin native + 5 Mode Lumitome + 3 MCP lintas-platform + 1 MCP Windows (`fastsh`)) dan **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dilengkapi dengan portable BM25 Skill Router.
+**Agikit-Wonder v2.6** adalah bundel agentic modular untuk **Antigravity v2.41.1+ / CLI v1.5.30+ / IDE v2.10.0+** (8 plugin native, 78 skill, 5 Mode Lumitome dengan Fail-Closed Runtime Witness & Verdict Gate, Multi-Account Profile Sync otomatis `~/.antigravity-accounts/profiles/*` via hardlink biner MCP, dan dukungan Multi-Root Workspace) serta **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dengan portable BM25 Skill Router.
 
+[![Version](https://img.shields.io/badge/Version-v2.6-0ea5e9.svg)](README.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Plugins](https://img.shields.io/badge/Plugins-8-emerald.svg)](router/CATALOG.md)
 [![Skills](https://img.shields.io/badge/Skills-78-purple.svg)](router/CATALOG.md)
+[![Self-Tests](https://img.shields.io/badge/Self--Tests-34%2F34-brightgreen.svg)](plugins/lumitome/scripts/self_test.py)
 [![Antigravity + Universal](https://img.shields.io/badge/Antigravity-Universal-orange.svg)](router/AGENTS-UNIVERSAL.md)
 
 </div>
@@ -20,11 +22,19 @@ Agikit-Wonder adalah bundel agentic modular mutakhir untuk **Antigravity** (8 pl
 Salin prompt di bawah ini ke chat Antigravity Anda:
 
 ```markdown
-Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, deteksi OS/shell dan binary Python lokal (`python3`, `python`, atau `py`), lalu jalankan `scripts/install.py --target antigravity --verify`.
+Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, deteksi OS/shell (Windows/Linux/macOS), binary Python 3 lokal (`python3`, `python`, atau `py -3`), serta layout instalasi Antigravity (`~/.gemini/config/plugins/` termasuk symlink bersama dan multi-profil `~/.antigravity-accounts/profiles/*`), lalu jalankan `scripts/install.py --target antigravity --verify`.
 
-Jika terjadi error pada tahap mana pun (kloning, dependensi/biner MCP, path `hooks.json`/`mcp_config.json`, izin akses, atau perbedaan lingkungan Windows/Linux/macOS), diagnosa penyebabnya dan perbaiki secara mandiri serta sesuaikan dengan sistem saya sampai seluruh proses berhasil tanpa error (hanya bertanya ke saya jika butuh izin/kredensial sistem).
+Installer v2.6 akan otomatis mengunduh & memverifikasi SHA-256 biner `codebase-memory-mcp` `v0.13.0`, `rust-blender-mcp` `v0.5.7` + `bmcp_bridge`, serta `fastsh` `v1.5.0` khusus Windows; menghapus entri `lumitome-fastsh` pada Linux/macOS agar bebas proses idle; dan menyinkronkan seluruh profil akun via hardlink hemat disk (tambahkan `--no-sync-profiles` bila ingin membatasi ke 1 profil).
 
-Setelah instalasi selesai, verifikasi seluruh 8 plugin & server MCP (`lumitome-codemem`, `lumitome-fastsh` pada Windows, `lumi-rust-blender`, `lumi-cloakbrowser`) via `GetAllPlugins`, pastikan `lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` dan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` sehingga semuanya terpasang sempurna. Laporkan ringkasan status terpasang beserta penyesuaian lokal yang dilakukan (jika ada), lalu tampilkan kartu Marketplace resmi Google untuk memasang:
+Jika terjadi error pada tahap mana pun (kloning, unduhan/ekstraksi biner MCP, perbedaan versi atau struktur Antigravity/symlink multi-profil, path `hooks.json`/`mcp_config.json`, izin akses, atau perbedaan lingkungan Windows/Linux/macOS), diagnosa akar masalahnya dan perbaiki secara mandiri serta sesuaikan dengan sistem saya sampai seluruh proses instalasi & verifikasi berhasil 100% tanpa error (hanya bertanya ke saya jika benar-benar butuh izin/kredensial sistem).
+
+Setelah instalasi selesai, verifikasi checklist berikut:
+- `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`34/34` test)
+- `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` (`78` skill)
+- Global rules budget `<= 24,000 bytes` dan `Dr. Eggbot validator: PASS (8 plugins, 78 skills)` di seluruh profil tersinkron
+- Kesiapan server MCP (`lumitome_lumitome-codemem` `v0.13.0`, `lumi-motion-3d_lumi-rust-blender` `v0.5.7`, `lumi-stealth-browser_lumi-cloakbrowser`, serta `lumitome_lumitome-fastsh` `v1.5.0` di Windows)
+
+Laporkan ringkasan status terpasang beserta penyesuaian lokal (jika ada) dan ingatkan saya untuk me-reload window atau membuka percakapan baru agar server MCP termuat. Setelah itu, gunakan `search_marketplace` untuk menampilkan kartu Marketplace resmi Google (bila belum terpasang):
 - Modern Web Guidance (`antigravity-plugins-official/plugin/modern-web-guidance-plugin`)
 - Elephant-Goldfish Model (EGM) (`antigravity-plugins-official/plugin/egm`)
 ```
@@ -36,17 +46,22 @@ Jika Anda sudah pernah memasang Agikit-Wonder sebelumnya, salin prompt berikut k
 ```markdown
 Tolong perbarui instalasi Agikit-Wonder saya ke versi terbaru dari https://github.com/fahmi0812/Agikit-Wonder.git. Jika folder repositori lokal Agikit-Wonder sudah ada dan bersih, jalankan `git pull --ff-only`; jika belum ada atau terjadi konflik lokal, klon bersih ke direktori sementara.
 
-Deteksi OS/shell (Windows/Linux/macOS), binary Python lokal (`python3`, `python`, atau `py`), serta lingkungan Antigravity saat ini (`~/.gemini/config/plugins/`), lalu jalankan `scripts/install.py --target antigravity --verify` untuk menyinkronkan seluruh 8 plugin, hook, `AGENTS.md`, dan `mcp_config.json` tanpa mengganggu plugin pihak ketiga/Marketplace lain yang sudah terpasang.
+Deteksi OS/shell (Windows/Linux/macOS), binary Python 3 lokal (`python3`, `python`, atau `py -3`), serta layout `~/.gemini/config/plugins/` (termasuk symlink shared config) dan seluruh profil `~/.antigravity-accounts/profiles/*`, lalu jalankan `scripts/install.py --target antigravity --verify` untuk:
+- Melakukan hot-upgrade atomik bebas `ETXTBSY`/file-lock ke biner MCP terverifikasi SHA-256 (`codebase-memory-mcp` `v0.13.0`, `rust-blender-mcp` `v0.5.7` + `bmcp_bridge`, Windows `fastsh` `v1.5.0`)
+- Memigrasikan `hooks.json` lama ber-UUID ke path relatif `./hooks/lumi_hook.py`
+- Membersihkan path usang atau entri `lumitome-fastsh` idle di Linux/macOS
+- Mendeduplikasi biner via hardlink lintas seluruh profil akun tanpa mengganggu plugin pihak ketiga/Marketplace lain yang sudah terpasang
 
 Jika terjadi error pada tahap mana pun (`git pull`/konflik, perbedaan versi atau struktur Antigravity, path `hooks.json`/`mcp_config.json`, dependensi/biner MCP, izin akses, cache lama, atau kegagalan verifikasi), diagnosa akar masalahnya dan perbaiki secara mandiri serta sesuaikan dengan lingkungan sistem saya sampai seluruh proses update & verifikasi berhasil 100% tanpa error (hanya bertanya ke saya jika benar-benar butuh izin/kredensial sistem atau keputusan yang tidak bisa dibatalkan).
 
 Setelah pembaruan selesai, lakukan verifikasi akhir:
-- Pastikan `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK`
-- Pastikan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK`
-- Cek global rules budget (`<= 24 KB`)
-- Pastikan output `Dr. Eggbot validator: PASS (8 plugins, ...)`
+- Pastikan `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`34/34` test)
+- Pastikan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` (`78` skill)
+- Cek global rules budget (`<= 24,000 bytes`)
+- Pastikan output `Dr. Eggbot validator: PASS (8 plugins, 78 skills)` di seluruh profil
+- Pastikan `mcp_config.json` menunjuk ke biner MCP valid tanpa UUID profil yatim
 
-Terakhir, laporkan ringkasan perubahan yang ter-update, penyesuaian lokal yang dilakukan (jika ada), serta status mode Lumitome yang aktif.
+Terakhir, ingatkan saya untuk me-reload window atau membuka chat baru agar biner MCP yang diperbarui aktif, lalu laporkan ringkasan perubahan yang ter-update, penyesuaian lokal (jika ada), serta status mode Lumitome aktif.
 ```
 
 ---
@@ -71,15 +86,17 @@ Jalankan perintah berikut di terminal Anda:
   ```bash
   git clone https://github.com/fahmi0812/Agikit-Wonder.git
   cd Agikit-Wonder
-  ./install.sh --target antigravity   # Atau pilih: claude, cursor, codex, opencode, generic
+  ./install.sh --target antigravity --verify   # Atau pilih: claude, cursor, codex, opencode, generic
   ```
 
 - **Windows PowerShell:**
   ```powershell
   git clone https://github.com/fahmi0812/Agikit-Wonder.git
   cd Agikit-Wonder
-  .\install.ps1 --target antigravity   # Atau: python scripts/install.py --target antigravity
+  .\install.ps1 --target antigravity --verify   # Atau: python scripts/install.py --target antigravity --verify
   ```
+
+Opsi tambahan untuk `scripts/install.py`: `--no-sync-profiles` (batasi instalasi Antigravity ke 1 profil `--home`) dan `--plugins <nama1,nama2>` (pilih plugin tertentu).
 
 ---
 
@@ -116,9 +133,20 @@ Gunakan `/lumitome-status` untuk memeriksa atau mengganti mode yang sedang aktif
 
 ---
 
-## 6. Keamanan, Privasi & Lisensi
+## 6. Sorotan Arsitektur & Performa v2.6 (Antigravity v2.41.1+)
+
+1. **Hemat Kuota & Prompt Cache (`PreInvocation` State-Delta Dedup):** `0` tulis disk dan `0` injeksi prompt duplikat pada tool step tengah-turn (`invocationNum >= 1`), menjaga cache model tidak hangus.
+2. **Hot-Path Cepat & O(1) Tail-Chunk `Stop` Reader:** Runtime `lumi_ctl.py` ramping (~672 baris, terpisah dari `self_test.py` 34 test), early dispatch tanpa baca `state.json`/`transcript.jsonl` pada `PostToolUse` & Layer A `PreToolUse`, serta pembaca balik biner 64 KB pada `Stop`.
+3. **Fail-Closed Runtime Witness, Multi-Root & `send_message` Gates:** Isolasi witness `ATTESTED`/`STALE`/`FAILED` per root pada Multi-Root Workspace, deteksi test runner `.venv` lintas-OS, `review-packet` bebas lock (`git --no-optional-locks`), serta pelacakan subagent baik via `invoke_subagent` maupun `send_message`.
+4. **Multi-Account Hardlink Sync & Pinned SHA-256 MCP:** Sinkronisasi otomatis seluruh profil `~/.antigravity-accounts/profiles/*` via hardlink (~352 MB total untuk 8+ profil alih-alih ~2,8 GB), ekstraksi anti-ZipSlip/TarSlip, dan hot-upgrade atomik bebas `ETXTBSY`.
+5. **Frontmatter-Only BM25 Skill Router:** Shallow glob + pembacaan khusus YAML frontmatter (`utf-8-sig`) untuk merutekan 78 skill tanpa membaca body markdown penuh.
+
+---
+
+## 7. Keamanan, Privasi & Lisensi
 
 - **Zero Kredensial & Telemetri:** Repositori ini bersih dari file `.env`, kunci privat SSH, token API, dan telemetri tersembunyi.
-- **Safety Guard Bawaan:** Pemblokiran otomatis terhadap penggunaan `sudo`, penghapusan root/home, serta akses langsung ke file sensitif.
+- **Safety, Daemon & TCB Guard (Layer A):** Pemblokiran otomatis terhadap `sudo`, `rm -rf /|~|$HOME`, akses file kredensial sensitif, modifikasi `.git/hooks` & `.git/config` (case-insensitive), serta perintah daemon/watcher latar belakang tak terbatas untuk mencegah pembengkakan log SSD TBW.
+- **Pinned SHA-256 & Anti-ZipSlip/TarSlip:** Seluruh unduhan biner MCP diverifikasi checksum SHA-256 sebelum ekstraksi tervalidasi terhadap path traversal, symlink, dan batas ukuran dekompresi.
 - **Kebijakan CAPTCHA:** Penggunaan ekstensi penjelajahan privat (`CloakBrowser`) diwajibkan untuk berhenti total pada tantangan CAPTCHA / anti-bot manusia.
 - **Lisensi:** Didistribusikan di bawah [Lisensi MIT](LICENSE). Lihat juga catatan [NOTICE.md](NOTICE.md).

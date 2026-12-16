@@ -34,7 +34,13 @@ def _is_agy_fast_installed(ws: Path) -> bool:
     try:
         home_plugin = Path.home() / ".gemini" / "config" / "plugins" / "agy-fast" / "plugin.json"
         ws_plugin = ws / ".agents" / "plugins" / "agy-fast" / "plugin.json"
-        return home_plugin.is_file() or ws_plugin.is_file()
+        here = Path(__file__).resolve()
+        rel_plugin = (
+            len(here.parents) >= 3
+            and here.parents[2].name == "plugins"
+            and (here.parents[2] / "agy-fast" / "plugin.json").is_file()
+        )
+        return home_plugin.is_file() or ws_plugin.is_file() or rel_plugin
     except Exception:
         return False
 
@@ -126,6 +132,7 @@ def generate_structural_map(
     max_lines: int = 120,
     max_bytes: int = 2400,
     skip_if_agy_fast: bool = True,
+    write_cache: bool = True,
 ) -> str:
     ws = Path(os.path.realpath(workspace))
     cap = max(20, min(150, int(max_lines)))
@@ -143,13 +150,14 @@ def generate_structural_map(
             header_lines.append(git_st)
         header_lines.append("")
         content = "\n".join(header_lines + boundaries_lines) + "\n"
-        try:
-            maps_dir = Path(plugin_data) / "maps"
-            maps_dir.mkdir(parents=True, exist_ok=True)
-            out_path = maps_dir / f"{workspace_hash(str(ws))}.md"
-            out_path.write_text(content, encoding="utf-8")
-        except Exception:
-            pass
+        if write_cache:
+            try:
+                maps_dir = Path(plugin_data) / "maps"
+                maps_dir.mkdir(parents=True, exist_ok=True)
+                out_path = maps_dir / f"{workspace_hash(str(ws))}.md"
+                out_path.write_text(content, encoding="utf-8")
+            except OSError as exc:
+                sys.stderr.write(f"[l3_map] cache write skipped: {exc}\n")
         return content
 
     header_lines = [f"# L3 Structural Map: `{ws.name}`", f"Root: `{ws}`"]
@@ -218,12 +226,13 @@ def generate_structural_map(
     final_lines = header_lines + [""] + selected_body + footer_lines
     content = "\n".join(final_lines) + "\n"
 
-    try:
-        maps_dir = Path(plugin_data) / "maps"
-        maps_dir.mkdir(parents=True, exist_ok=True)
-        out_path = maps_dir / f"{workspace_hash(str(ws))}.md"
-        out_path.write_text(content, encoding="utf-8")
-    except Exception:
-        pass
+    if write_cache:
+        try:
+            maps_dir = Path(plugin_data) / "maps"
+            maps_dir.mkdir(parents=True, exist_ok=True)
+            out_path = maps_dir / f"{workspace_hash(str(ws))}.md"
+            out_path.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            sys.stderr.write(f"[l3_map] cache write skipped: {exc}\n")
 
     return content

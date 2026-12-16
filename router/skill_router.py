@@ -13,14 +13,14 @@ from pathlib import Path
 from collections import Counter, defaultdict
 
 DOMAIN_ALIASES = {
-    "lumi-motion-3d": ["blender", "3d", "rigging", "remotion", "gsap", "video", "ffmpeg", "animation", "motion", "render", "3dviz", "scrollcraft"],
-    "lumi-gamedev-godot": ["godot", "gdscript", "game", "csharp", "nav", "shader", "xr", "physics", "gamedev"],
-    "lumi-cad-sipil": ["cad", "dxf", "step", "sipil", "solidcraft", "dfm", "building", "parametric"],
+    "lumi-motion-3d": ["blender", "3d", "rigging", "remotion", "gsap", "video", "ffmpeg", "animation", "motion", "render", "3dviz", "scrollcraft", "motionmaxxing", "shotcraft"],
+    "lumi-gamedev-godot": ["godot", "gdscript", "game", "csharp", "nav", "shader", "xr", "physics", "gamedev", "gdunit", "openxr"],
+    "lumi-cad-sipil": ["cad", "dxf", "step", "sipil", "solidcraft", "dfm", "building", "parametric", "build123d", "cnc"],
     "lumi-fullstack-rust": ["rust", "owasp", "security", "archify", "diagram", "stack", "fast", "blast", "architecture"],
-    "agikit-loopdesign": ["design", "ui", "css", "taste", "astryx", "ibelick", "loopdesign", "tailwind", "impeccable"],
-    "lumi-office-kuliah": ["humanizer", "skripsi", "makalah", "docx", "pdf", "pptx", "drawio", "thesis", "laporan", "course"],
-    "lumi-stealth-browser": ["browser", "stealth", "cloak", "cookie", "crawl"],
-    "lumitome": ["lumitome", "orchestrator", "workflow", "review"],
+    "agikit-loopdesign": ["design", "ui", "css", "taste", "astryx", "ibelick", "loopdesign", "tailwind", "impeccable", "figcraft"],
+    "lumi-office-kuliah": ["humanizer", "skripsi", "makalah", "docx", "pdf", "pptx", "drawio", "thesis", "laporan", "course", "eyd", "kbbi", "sinta", "typst"],
+    "lumi-stealth-browser": ["browser", "stealth", "cloak", "cookie", "crawl", "cloakbrowser"],
+    "lumitome": ["lumitome", "orchestrator", "workflow", "review", "codemem", "fastsh"],
     "chrome-devtools-plugin": ["devtools", "debug", "lcp", "performance", "a11y", "memory"],
     "modern-web-guidance-plugin": ["web", "html", "accessibility", "modern"],
 }
@@ -80,6 +80,24 @@ def parse_frontmatter(content):
             idx += 1
     return meta, body
 
+def _read_frontmatter_meta(path: Path, max_lines: int = 512) -> dict:
+    fm_lines = []
+    with open(path, "r", encoding="utf-8-sig", errors="ignore") as fh:
+        first = fh.readline()
+        if not first or first.strip() != "---":
+            return {}
+        fm_lines.append(first)
+        for _ in range(max_lines):
+            line = fh.readline()
+            if not line:
+                return {}
+            fm_lines.append(line)
+            if line.strip() == "---":
+                meta, _ = parse_frontmatter("".join(fm_lines))
+                return meta
+    return {}
+
+
 def tokenize(text):
     tokens = re.findall(r'\b[a-zA-Z0-9_-]{2,}\b', text.lower())
     return [t for t in tokens if t not in STOPWORDS]
@@ -100,12 +118,16 @@ class SkillRouter:
     def _load_skills(self):
         if not self.skills_dir.exists():
             return
-        pattern = "**/skills/*/SKILL.md" if any(self.skills_dir.glob("*/skills/*/SKILL.md")) else "**/SKILL.md"
+        paths = list(self.skills_dir.glob("*/skills/*/SKILL.md"))
+        if not paths:
+            paths = list(self.skills_dir.glob("*/SKILL.md"))
+        if not paths:
+            paths = list(self.skills_dir.glob("**/SKILL.md"))
+        cwd_resolved = Path.cwd().resolve()
         raw_skills = []
-        for path in self.skills_dir.glob(pattern):
+        for path in paths:
             try:
-                content = path.read_text(encoding="utf-8", errors="ignore")
-                meta, body = parse_frontmatter(content)
+                meta = _read_frontmatter_meta(path)
                 name = meta.get("name") or path.parent.name
                 desc = meta.get("description") or ""
                 
@@ -127,7 +149,7 @@ class SkillRouter:
                             break
 
                 try:
-                    rel_path = str(path.resolve().relative_to(Path.cwd().resolve()))
+                    rel_path = str(path.resolve().relative_to(cwd_resolved))
                 except Exception:
                     rel_path = str(path)
 
@@ -189,6 +211,12 @@ class SkillRouter:
                 if qt in aliases or qt == dom:
                     boosted_domains.add(dom)
 
+        q_idf = {}
+        for qt in set(q_tokens):
+            df_qt = self.df[qt]
+            if df_qt > 0:
+                q_idf[qt] = math.log((self.doc_count - df_qt + 0.5) / (df_qt + 0.5) + 1.0)
+
         for idx, s in enumerate(self.skills):
             score = 0.0
             dl = len(s["tokens"])
@@ -208,9 +236,9 @@ class SkillRouter:
             desc_tokens = s["_desc_tokens"]
 
             for qt in q_tokens:
-                if self.df[qt] == 0:
+                idf = q_idf.get(qt)
+                if idf is None:
                     continue
-                idf = math.log((self.doc_count - self.df[qt] + 0.5) / (self.df[qt] + 0.5) + 1.0)
                 
                 tf_name = name_tokens.count(qt) * 6.0
                 tf_domain = domain_tokens.count(qt) * 3.0
