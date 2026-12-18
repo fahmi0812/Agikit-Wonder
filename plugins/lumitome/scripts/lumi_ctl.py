@@ -95,17 +95,18 @@ MODES = {
     "low": {
         "label": "Lumitome Low",
         "models": {
-            "lumi-thinking": "flash",
-            "lumi-search": "flash_lite",
-            "lumi-builder": "flash_lite",
-            "lumi-reviewer": "flash",
-            "agikit-design-critic": "flash",
+            "lumi-thinking": "Gemini Helium (High)",
+            "lumi-search": "Gemini Helium (Low)",
+            "lumi-builder": "Gemini Helium (Medium)",
+            "lumi-reviewer": "Gemini Neon (Medium)",
+            "agikit-design-critic": "Gemini Neon (Medium)",
         },
         "display_models": {
-            "Thinking": "Gemini 4 Neon (effort Medium -> tier `flash`)",
-            "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Builder": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Reviewer": "Gemini 4 Neon (effort Medium -> tier `flash`)",
+            "Thinking": "Gemini Helium (High)",
+            "Search": "Gemini Helium (Low)",
+            "Builder": "Gemini Helium (Medium)",
+            "Reviewer": "Gemini Neon (Medium)",
+            "Design Critic": "Gemini Neon (Medium)",
         },
         "rigor": (
             "Fast-path diizinkan untuk tugas kecil 1-2 file berisiko rendah (boleh langsung ke 'lumi-builder'). "
@@ -117,21 +118,22 @@ MODES = {
     "normal": {
         "label": "Lumitome Normal",
         "models": {
-            "lumi-thinking": "flash",
-            "lumi-search": "flash_lite",
-            "lumi-builder": "flash",
-            "lumi-reviewer": "flash",
-            "agikit-design-critic": "flash",
+            "lumi-thinking": "Gemini Neon (Medium)",
+            "lumi-search": "Gemini Helium (Medium)",
+            "lumi-builder": "Gemini Helium (High)",
+            "lumi-reviewer": "Gemini Neon (High)",
+            "agikit-design-critic": "Gemini Neon (High)",
         },
         "display_models": {
-            "Thinking": "Gemini 4 Neon (effort Medium -> tier `flash`)",
-            "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Builder": "Gemini 4 Neon (effort Medium -> tier `flash`)",
-            "Reviewer": "Gemini 4 Neon (effort High -> tier `flash`, rigor tinggi)",
+            "Thinking": "Gemini Neon (Medium)",
+            "Search": "Gemini Helium (Medium)",
+            "Builder": "Gemini Helium (High)",
+            "Reviewer": "Gemini Neon (High)",
+            "Design Critic": "Gemini Neon (High)",
         },
         "rigor": (
             "Fast-path hanya untuk edit trivial 1-file. Thinking buat spec + acceptance criteria jelas. "
-            "Builder kelas Neon ('flash') WAJIB jalankan test/verifikasi nyata dan lampirkan bukti FACT. "
+            "Builder kelas `Gemini Helium (High)` WAJIB jalankan test/verifikasi nyata dan lampirkan bukti FACT. "
             "Reviewer WAJIB cek review-packet (Standards + Spec + git diff + Witness) & jalankan verifikasi sendiri bila Witness UNRUN/STALE/FAILED."
         ),
         "review_axes": "1-axis-full",
@@ -139,45 +141,51 @@ MODES = {
     "medium": {
         "label": "Lumitome Medium",
         "models": {
-            "lumi-thinking": "flash",
-            "lumi-search": "flash_lite",
-            "lumi-builder": "flash",
-            "lumi-reviewer": "pro",
-            "agikit-design-critic": "pro",
+            "lumi-thinking": "Gemini Neon (High)",
+            "lumi-search": "Gemini Helium (Medium)",
+            "lumi-builder": "Gemini Neon (High)",
+            "lumi-reviewer": "Gemini Neon (XHigh)",
+            "agikit-design-critic": "Gemini Neon (High)",
         },
         "display_models": {
-            "Thinking": "Gemini 4 Neon (effort High -> tier `flash`, rigor tinggi)",
-            "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Builder": "Gemini 4 Neon (effort High -> tier `flash`, rigor tinggi)",
-            "Reviewer": "Gemini 4 Carbon (effort Medium -> tier `pro`)",
+            "Thinking": "Gemini Neon (High)",
+            "Search": "Gemini Helium (Medium)",
+            "Builder": "Gemini Neon (High)",
+            "Reviewer": "Gemini Neon (XHigh)",
+            "Design Critic": "Gemini Neon (High)",
         },
         "rigor": (
             "Thinking susun rencana bertahap + identifikasi edge cases & dampak lintas file. "
             "Builder tulis implementasi rapi + unit/integration test terkait + bukti FACT. "
-            "Reviewer kelas Carbon (`pro`) lakukan 1x audit menyeluruh terhadap spec, kualitas kode, & test."
+            "Reviewer kelas `Gemini Neon (XHigh)` lakukan 1x audit menyeluruh terhadap spec, kualitas kode, & test."
         ),
-        "review_axes": "1-axis-carbon",
+        "review_axes": "1-axis-xhigh",
     },
     "high": {
         "label": "Lumitome High",
         "models": {
-            "lumi-thinking": "pro",
-            "lumi-search": "flash_lite",
-            "lumi-builder": "flash",
-            "lumi-reviewer": "pro",
-            "agikit-design-critic": "pro",
+            "lumi-thinking": "Gemini Carbon (Medium)",
+            "lumi-search": "Gemini Helium (Medium)",
+            "lumi-builder": "Gemini Neon (High)",
+            "lumi-reviewer": "Gemini Carbon (Medium)",
+            "agikit-design-critic": "Gemini Carbon (Medium)",
+        },
+        "reviewer_axes": {
+            "spec": "Gemini Neon (High)",
+            "standards": "Gemini Carbon (Medium)",
         },
         "display_models": {
-            "Thinking": "Gemini 4 Carbon (effort Medium -> tier `pro`)",
-            "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`)",
-            "Builder": "Gemini 4 Neon (effort High -> tier `flash`, rigor tinggi)",
-            "Reviewer": "Gemini 4 Carbon (effort Medium -> tier `pro`, 2 sumbu paralel)",
+            "Thinking": "Gemini Carbon (Medium)",
+            "Search": "Gemini Helium (Medium)",
+            "Builder": "Gemini Neon (High)",
+            "Reviewer": "Gemini Neon (High) [Spec] || Gemini Carbon (Medium) [Standards]",
+            "Design Critic": "Gemini Carbon (Medium)",
         },
         "rigor": (
-            "Thinking kelas Carbon (`pro`) buat analisis arsitektur, kontrak I/O, & strategi test. "
+            "Thinking kelas `Gemini Carbon (Medium)` buat analisis arsitektur, kontrak I/O, & strategi test. "
             "Builder wajib Repro-Before-Edit untuk bugfix + jalankan seluruh test/lint terkait + bukti FACT. "
-            "Reviewer kelas Carbon (`pro`) WAJIB 2 sumbu paralel: `[Reviewer-Spec]` (kesetiaan terhadap acceptance criteria & "
-            "satu-satunya sumbu runner test independen penuh) || `[Reviewer-Standards]` (audit review-packet/diff/lint/safety/konvensi "
+            "Reviewer WAJIB 2 sumbu paralel: `[Reviewer-Spec]` (Gemini Neon (High), kesetiaan terhadap acceptance criteria & "
+            "satu-satunya sumbu runner test independen penuh) || `[Reviewer-Standards]` (Gemini Carbon (Medium), audit review-packet/diff/lint/safety/konvensi "
             "tanpa rerun test suite penuh)."
         ),
         "review_axes": "2-axis-parallel",
@@ -185,23 +193,28 @@ MODES = {
     "ultra": {
         "label": "Lumitome Ultra",
         "models": {
-            "lumi-thinking": "pro",
-            "lumi-search": "flash_lite",
-            "lumi-builder": "flash",
-            "lumi-reviewer": "pro",
-            "agikit-design-critic": "pro",
+            "lumi-thinking": "Gemini Carbon (High)",
+            "lumi-search": "Gemini Helium (Medium)",
+            "lumi-builder": "Gemini Neon (XHigh)",
+            "lumi-reviewer": "Gemini Carbon (High)",
+            "agikit-design-critic": "Gemini Carbon (High)",
+        },
+        "reviewer_axes": {
+            "spec": "Gemini Carbon (High)",
+            "standards": "Gemini Carbon (High)",
         },
         "display_models": {
-            "Thinking": "Gemini 4 Carbon (effort High -> tier `pro`, deep rigor)",
-            "Search": "Gemini 4 Hydrogen (effort Medium -> tier `flash_lite`, paralel <=3)",
-            "Builder": "Gemini 4 Neon (effort ExtraHigh -> `inherit` jika chat utama Neon, else `flash`)",
-            "Reviewer": "Gemini 4 Carbon (effort High -> tier `pro`, 2 sumbu + adversarial)",
+            "Thinking": "Gemini Carbon (High)",
+            "Search": "Gemini Helium (Medium)",
+            "Builder": "Gemini Neon (XHigh)",
+            "Reviewer": "Gemini Carbon (High) (2 sumbu + adversarial)",
+            "Design Critic": "Gemini Carbon (High)",
         },
         "rigor": (
-            "Thinking kelas Carbon (`pro`) lakukan deep architecture + Pre-Mortem 3 risiko/edge-cases. "
+            "Thinking kelas `Gemini Carbon (High)` lakukan deep architecture + Pre-Mortem 3 risiko/edge-cases. "
             "Search boleh paralel <=3 untuk peta dependensi lengkap. "
             "Builder wajib Repro-Before-Edit + implementasi standar produksi + full test suite & lint + FACT lengkap. "
-            "Reviewer kelas Carbon (`pro`) WAJIB 2 sumbu paralel + Adversarial Audit: "
+            "Reviewer kelas `Gemini Carbon (High)` WAJIB 2 sumbu paralel + Adversarial Audit: "
             "`[Reviewer-Spec & Adversarial]` (satu-satunya sumbu runner test independen penuh) || "
             "`[Reviewer-Standards & Security]` (audit review-packet/diff/konvensi/keamanan tanpa rerun test suite penuh)."
         ),
@@ -285,13 +298,40 @@ def save_state(state: dict) -> None:
     _atomic_write_json(path, state)
 
 
-def resolve_role_model(mode: str, role: str, parent_model_name: str = "") -> str:
+_SPEC_WORD_RE = re.compile(r"\bspec\b")
+_STANDARDS_WORD_RE = re.compile(r"\bstandards\b")
+_PROMPT_SPEC_BRACKET_RE = re.compile(r"\[(?:reviewer-)?spec\b")
+_PROMPT_STD_BRACKET_RE = re.compile(r"\[(?:reviewer-)?standards\b")
+
+
+def infer_reviewer_axis(role_text: str = "", prompt_text: str = "") -> str:
+    """Infer 'spec' or 'standards' reviewer axis from Role first, then bracketed Prompt markers."""
+    r = (role_text or "").lower()
+    role_spec = bool(_SPEC_WORD_RE.search(r))
+    role_std = bool(_STANDARDS_WORD_RE.search(r))
+    if role_spec and role_std:
+        return ""
+    if role_spec:
+        return "spec"
+    if role_std:
+        return "standards"
+
+    p = (prompt_text or "").lower()
+    prompt_spec = bool(_PROMPT_SPEC_BRACKET_RE.search(p))
+    prompt_std = bool(_PROMPT_STD_BRACKET_RE.search(p))
+    if prompt_spec and not prompt_std:
+        return "spec"
+    if prompt_std and not prompt_spec:
+        return "standards"
+    return ""
+
+
+def resolve_role_model(mode: str, role: str, parent_model_name: str = "", axis: str = "") -> str:
     cfg = MODES.get(mode, MODES["normal"])
-    if mode == "ultra" and role == "lumi-builder":
-        pm = (parent_model_name or "").lower()
-        if "neon" in pm or "flash" in pm:
-            return "inherit"
-        return "flash"
+    if role == "lumi-reviewer" and axis:
+        axes = cfg.get("reviewer_axes") or {}
+        if axis in axes:
+            return axes[axis]
     return cfg["models"].get(role, "inherit")
 
 
@@ -597,10 +637,16 @@ def format_status(state: dict) -> str:
     m_search = resolve_role_model(mode_key, "lumi-search")
     m_build = resolve_role_model(mode_key, "lumi-builder")
     m_review = resolve_role_model(mode_key, "lumi-reviewer")
+    m_critic = resolve_role_model(mode_key, "agikit-design-critic")
+    axes = cfg.get("reviewer_axes") or {}
+    if axes.get("spec") and axes.get("standards") and axes["spec"] != axes["standards"]:
+        review_str = f"{axes['spec']} (Spec) || {axes['standards']} (Standards)"
+    else:
+        review_str = m_review
     return (
         f"[{cfg['label']}] status={status_str} | mode={mode_key} | flow={flow}\n"
         f"Models: lumi-thinking={m_think}, lumi-search={m_search}, "
-        f"lumi-builder={m_build}, lumi-reviewer={m_review}"
+        f"lumi-builder={m_build}, lumi-reviewer={review_str}, agikit-design-critic={m_critic}"
     )
 
 

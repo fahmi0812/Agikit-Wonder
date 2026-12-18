@@ -4,13 +4,13 @@
 
 # Agikit-Wonder
 
-**Agikit-Wonder v2.6** adalah bundel agentic modular untuk **Antigravity v2.41.1+ / CLI v1.5.30+ / IDE v2.10.0+** (8 plugin native, 78 skill, 5 Mode Lumitome dengan Fail-Closed Runtime Witness & Verdict Gate, Multi-Account Profile Sync otomatis `~/.antigravity-accounts/profiles/*` via hardlink biner MCP, dan dukungan Multi-Root Workspace) serta **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dengan portable BM25 Skill Router.
+**Agikit-Wonder v2.7** adalah bundel agentic modular untuk **Antigravity v2.41.1+ / CLI v1.5.30+ / IDE v2.10.0+** (8 plugin native, 78 skill, 5 Mode Lumitome v2.7 Helium+Neon+Carbon dengan Fail-Closed Runtime Witness & Verdict Gate, Multi-Account Profile Sync otomatis `~/.antigravity-accounts/profiles/*` via hardlink biner MCP, dan dukungan Multi-Root Workspace) serta **Harness AI lainnya** (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) dengan portable BM25 Skill Router.
 
-[![Version](https://img.shields.io/badge/Version-v2.6-0ea5e9.svg)](README.md)
+[![Version](https://img.shields.io/badge/Version-v2.7-0ea5e9.svg)](README.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Plugins](https://img.shields.io/badge/Plugins-8-emerald.svg)](router/CATALOG.md)
 [![Skills](https://img.shields.io/badge/Skills-78-purple.svg)](router/CATALOG.md)
-[![Self-Tests](https://img.shields.io/badge/Self--Tests-34%2F34-brightgreen.svg)](plugins/lumitome/scripts/self_test.py)
+[![Self-Tests](https://img.shields.io/badge/Self--Tests-35%2F35-brightgreen.svg)](plugins/lumitome/scripts/self_test.py)
 [![Antigravity + Universal](https://img.shields.io/badge/Antigravity-Universal-orange.svg)](router/AGENTS-UNIVERSAL.md)
 
 </div>
@@ -24,12 +24,12 @@ Salin prompt di bawah ini ke chat Antigravity Anda:
 ```markdown
 Tolong klon repositori https://github.com/fahmi0812/Agikit-Wonder.git ke direktori sementara, deteksi OS/shell (Windows/Linux/macOS), binary Python 3 lokal (`python3`, `python`, atau `py -3`), serta layout instalasi Antigravity (`~/.gemini/config/plugins/` termasuk symlink bersama dan multi-profil `~/.antigravity-accounts/profiles/*`), lalu jalankan `scripts/install.py --target antigravity --verify`.
 
-Installer v2.6 akan otomatis mengunduh & memverifikasi SHA-256 biner `codebase-memory-mcp` `v0.13.0`, `rust-blender-mcp` `v0.5.7` + `bmcp_bridge`, serta `fastsh` `v1.5.0` khusus Windows; menghapus entri `lumitome-fastsh` pada Linux/macOS agar bebas proses idle; dan menyinkronkan seluruh profil akun via hardlink hemat disk (tambahkan `--no-sync-profiles` bila ingin membatasi ke 1 profil).
+Installer v2.7 akan otomatis mengunduh & memverifikasi SHA-256 biner `codebase-memory-mcp` `v0.13.0`, `rust-blender-mcp` `v0.5.7` + `bmcp_bridge`, serta `fastsh` `v1.5.0` khusus Windows; menghapus entri `lumitome-fastsh` pada Linux/macOS agar bebas proses idle; dan menyinkronkan seluruh profil akun via hardlink hemat disk (tambahkan `--no-sync-profiles` bila ingin membatasi ke 1 profil).
 
 Jika terjadi error pada tahap mana pun (kloning, unduhan/ekstraksi biner MCP, perbedaan versi atau struktur Antigravity/symlink multi-profil, path `hooks.json`/`mcp_config.json`, izin akses, atau perbedaan lingkungan Windows/Linux/macOS), diagnosa akar masalahnya dan perbaiki secara mandiri serta sesuaikan dengan sistem saya sampai seluruh proses instalasi & verifikasi berhasil 100% tanpa error (hanya bertanya ke saya jika benar-benar butuh izin/kredensial sistem).
 
 Setelah instalasi selesai, verifikasi checklist berikut:
-- `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`34/34` test)
+- `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`35/35` test)
 - `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` (`78` skill)
 - Global rules budget `<= 24,000 bytes` dan `Dr. Eggbot validator: PASS (8 plugins, 78 skills)` di seluruh profil tersinkron
 - Kesiapan server MCP (`lumitome_lumitome-codemem` `v0.13.0`, `lumi-motion-3d_lumi-rust-blender` `v0.5.7`, `lumi-stealth-browser_lumi-cloakbrowser`, serta `lumitome_lumitome-fastsh` `v1.5.0` di Windows)
@@ -55,7 +55,7 @@ Deteksi OS/shell (Windows/Linux/macOS), binary Python 3 lokal (`python3`, `pytho
 Jika terjadi error pada tahap mana pun (`git pull`/konflik, perbedaan versi atau struktur Antigravity, path `hooks.json`/`mcp_config.json`, dependensi/biner MCP, izin akses, cache lama, atau kegagalan verifikasi), diagnosa akar masalahnya dan perbaiki secara mandiri serta sesuaikan dengan lingkungan sistem saya sampai seluruh proses update & verifikasi berhasil 100% tanpa error (hanya bertanya ke saya jika benar-benar butuh izin/kredensial sistem atau keputusan yang tidak bisa dibatalkan).
 
 Setelah pembaruan selesai, lakukan verifikasi akhir:
-- Pastikan `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`34/34` test)
+- Pastikan `~/.gemini/config/plugins/lumitome/scripts/lumi_ctl.py --self-test` mengembalikan `SELF_TEST_OK` (`35/35` test)
 - Pastikan `router/skill_router.py --self-test` mengembalikan `SKILL_ROUTER_OK` (`78` skill)
 - Cek global rules budget (`<= 24,000 bytes`)
 - Pastikan output `Dr. Eggbot validator: PASS (8 plugins, 78 skills)` di seluruh profil
@@ -119,27 +119,28 @@ Lihat daftar skill selengkapnya di [router/CATALOG.md](router/CATALOG.md).
 
 ## 5. 5 Mode Lumitome
 
-Lumitome menyediakan 5 mode eksekusi multi-agen serial/paralel untuk kontrol kualitas dan kecepatan kerja agen:
+Lumitome menyediakan 5 mode eksekusi multi-agen serial/paralel (matriks model eksplisit **v2.7: Gemini Helium + Neon + Carbon**) untuk kontrol kualitas dan kecepatan kerja agen:
 
-| Mode | Thinking | Search | Builder | Reviewer | Karakteristik & Rigor |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Lumitome Low** (`/lumitome-low`) | Neon | Hydrogen | Hydrogen | Neon | Fast-path cepat (1-2 file), 1x review cepat. |
-| **Lumitome Normal** (`/lumitome-normal`) | Neon | Hydrogen | Neon | Neon | Standar default, Builder kelas Neon (`flash`) wajib jalankan test nyata, 1x review menyeluruh. |
-| **Lumitome Medium** (`/lumitome-medium`) | Neon | Hydrogen | Neon | Carbon | Perencanaan bertahap, edge cases, review Carbon. |
-| **Lumitome High** (`/lumitome-high`) | Carbon | Hydrogen | Neon | Carbon | Arsitektur ketat, Repro-Before-Edit, Review Carbon 2 sumbu paralel. |
-| **Lumitome Ultra** (`/lumitome-ultra`) | Carbon | Hydrogen | Neon | Carbon | Deep pre-mortem, full test/lint, Review Carbon 2 sumbu + Adversarial Audit. |
+| Mode | Thinking | Search | Builder | Reviewer | Design Critic | Karakteristik & Rigor |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Lumitome Low** (`/lumitome-low`) | `Gemini Helium (High)` | `Gemini Helium (Low)` | `Gemini Helium (Medium)` | `Gemini Neon (Medium)` | `Gemini Neon (Medium)` | Fast-path cepat (1-2 file), 1x review cepat. |
+| **Lumitome Normal** (`/lumitome-normal`) | `Gemini Neon (Medium)` | `Gemini Helium (Medium)` | `Gemini Helium (High)` | `Gemini Neon (High)` | `Gemini Neon (High)` | Standar default, Builder wajib jalankan test nyata (`FACT`), 1x review menyeluruh. |
+| **Lumitome Medium** (`/lumitome-medium`) | `Gemini Neon (High)` | `Gemini Helium (Medium)` | `Gemini Neon (High)` | `Gemini Neon (XHigh)` | `Gemini Neon (High)` | Perencanaan bertahap, edge cases, 1x review `Gemini Neon (XHigh)`. |
+| **Lumitome High** (`/lumitome-high`) | `Gemini Carbon (Medium)` | `Gemini Helium (Medium)` | `Gemini Neon (High)` | `Gemini Neon (High)` [Spec] \|\| `Gemini Carbon (Medium)` [Standards] | `Gemini Carbon (Medium)` | Arsitektur ketat, Repro-Before-Edit, Review 2 sumbu paralel (split per axis). |
+| **Lumitome Ultra** (`/lumitome-ultra`) | `Gemini Carbon (High)` | `Gemini Helium (Medium)` | `Gemini Neon (XHigh)` | `Gemini Carbon (High)` | `Gemini Carbon (High)` | Deep pre-mortem, full test/lint, Review Carbon 2 sumbu + Adversarial Audit. |
 
-Gunakan `/lumitome-status` untuk memeriksa atau mengganti mode yang sedang aktif.
+> **Catatan v2.7:** `agikit-design-critic` otomatis mengikuti kelas Reviewer per mode, `Ultra` Builder dikunci eksplisit di `Gemini Neon (XHigh)` (anti-downgrade), dan fallback Antigravity lama memakai `Helium->flash_lite, Neon->flash, Carbon->pro`. Gunakan `/lumitome-status` untuk memeriksa atau mengganti mode yang sedang aktif.
 
 ---
 
-## 6. Sorotan Arsitektur & Performa v2.6 (Antigravity v2.41.1+)
+## 6. Sorotan Arsitektur & Performa v2.7 (Antigravity v2.41.1+)
 
-1. **Hemat Kuota & Prompt Cache (`PreInvocation` State-Delta Dedup):** `0` tulis disk dan `0` injeksi prompt duplikat pada tool step tengah-turn (`invocationNum >= 1`), menjaga cache model tidak hangus.
-2. **Hot-Path Cepat & O(1) Tail-Chunk `Stop` Reader:** Runtime `lumi_ctl.py` ramping (~672 baris, terpisah dari `self_test.py` 34 test), early dispatch tanpa baca `state.json`/`transcript.jsonl` pada `PostToolUse` & Layer A `PreToolUse`, serta pembaca balik biner 64 KB pada `Stop`.
-3. **Fail-Closed Runtime Witness, Multi-Root & `send_message` Gates:** Isolasi witness `ATTESTED`/`STALE`/`FAILED` per root pada Multi-Root Workspace, deteksi test runner `.venv` lintas-OS, `review-packet` bebas lock (`git --no-optional-locks`), serta pelacakan subagent baik via `invoke_subagent` maupun `send_message`.
-4. **Multi-Account Hardlink Sync & Pinned SHA-256 MCP:** Sinkronisasi otomatis seluruh profil `~/.antigravity-accounts/profiles/*` via hardlink (~352 MB total untuk 8+ profil alih-alih ~2,8 GB), ekstraksi anti-ZipSlip/TarSlip, dan hot-upgrade atomik bebas `ETXTBSY`.
-5. **Frontmatter-Only BM25 Skill Router:** Shallow glob + pembacaan khusus YAML frontmatter (`utf-8-sig`) untuk merutekan 78 skill tanpa membaca body markdown penuh.
+1. **Matriks Model Eksplisit v2.7 (`Gemini Helium + Neon + Carbon`):** Pemetaan effort eksplisit untuk seluruh 5 peran (termasuk `agikit-design-critic`), split 2-sumbu Reviewer otomatis pada mode `High` (`[Reviewer-Spec]` `Gemini Neon (High)` || `[Reviewer-Standards]` `Gemini Carbon (Medium)`) via `infer_reviewer_axis`, serta anti-downgrade `Ultra` Builder (`Gemini Neon (XHigh)`).
+2. **Hemat Kuota & Prompt Cache (`PreInvocation` State-Delta Dedup):** `0` tulis disk dan `0` injeksi prompt duplikat pada tool step tengah-turn (`invocationNum >= 1`), menjaga cache model tidak hangus.
+3. **Hot-Path Cepat & O(1) Tail-Chunk `Stop` Reader:** Runtime `lumi_ctl.py` ramping (terpisah dari `self_test.py` 35 test), early dispatch tanpa baca `state.json`/`transcript.jsonl` pada `PostToolUse` & Layer A `PreToolUse`, serta pembaca balik biner 64 KB pada `Stop`.
+4. **Fail-Closed Runtime Witness, Multi-Root & `send_message` Gates:** Isolasi witness `ATTESTED`/`STALE`/`FAILED` per root pada Multi-Root Workspace, deteksi test runner `.venv` lintas-OS, `review-packet` bebas lock (`git --no-optional-locks`), serta pelacakan subagent baik via `invoke_subagent` maupun `send_message`.
+5. **Multi-Account Hardlink Sync & Pinned SHA-256 MCP:** Sinkronisasi otomatis seluruh profil `~/.antigravity-accounts/profiles/*` via hardlink (~352 MB total untuk 8+ profil alih-alih ~2,8 GB), ekstraksi anti-ZipSlip/TarSlip, dan hot-upgrade atomik bebas `ETXTBSY`.
+6. **Frontmatter-Only BM25 Skill Router:** Shallow glob + pembacaan khusus YAML frontmatter (`utf-8-sig`) untuk merutekan 78 skill tanpa membaca body markdown penuh.
 
 ---
 

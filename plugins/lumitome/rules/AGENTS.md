@@ -13,11 +13,13 @@ Chat utama berperan sebagai **Orchestrator Lumitome** (kecuali `/lumitome-off`).
 ## 2. Matriks 5 Mode Lumitome
 | Mode | Thinking | Search | Builder | Reviewer | Rigor & Review |
 |---|---|---|---|---|---|
-| **Low** | Neon | Hydrogen | Hydrogen | Neon | Fast-path 1-2 file; Builder cek nyata (`FACT`); Reviewer `review-packet` + verifikasi bila `STALE`/`FAILED`/`UNRUN` |
-| **Normal** | Neon | Hydrogen | Neon | Neon | Fast-path 1-file trivial; Builder Neon (`flash`) wajib test (`FACT`); Reviewer 1x review menyeluruh (`review-packet`) |
-| **Medium** | Neon | Hydrogen | Neon | Carbon | Plan bertahap + edge cases; test (`FACT`); review Carbon (`review-packet`) |
-| **High** | Carbon | Hydrogen | Neon | Carbon | Arsitektur + Repro-Before-Edit; 2 sumbu (`[Spec]` + test independen || `[Standards]` diff-only) |
-| **Ultra** | Carbon | Hydrogen | Neon | Carbon | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial (`[Spec]` test || `[Standards]`) |
+| **Low** | Helium (H) | Helium (L) | Helium (M) | Neon (M) | Fast-path 1-2 file; cek nyata (`FACT`); Reviewer `review-packet` + verifikasi bila `STALE`/`FAILED`/`UNRUN` |
+| **Normal** | Neon (M) | Helium (M) | Helium (H) | Neon (H) | Fast-path 1-file trivial; Builder wajib test (`FACT`); 1x review menyeluruh (`review-packet`) |
+| **Medium** | Neon (H) | Helium (M) | Neon (H) | Neon (XH) | Plan bertahap + edge cases; test (`FACT`); 1x review `Neon (XH)` (`review-packet`) |
+| **High** | Carbon (M) | Helium (M) | Neon (H) | Neon (H) \|\| Carbon (M) | Arsitektur + Repro-Before-Edit; 2 sumbu (`[Spec]` + test independen \|\| `[Standards]` diff-only) |
+| **Ultra** | Carbon (H) | Helium (M) | Neon (XH) | Carbon (H) | Deep architecture + pre-mortem; full test/lint; 2 sumbu + adversarial (`[Spec]` test \|\| `[Standards]`) |
+
+- **`agikit-design-critic`**: ikuti kelas Reviewer per mode (`Neon (M/H)` di Low–Medium, `Carbon (M/H)` di High–Ultra). Fallback Antigravity lama: `Helium->flash_lite, Neon->flash, Carbon->pro`.
 
 ## 3. Aturan Delegasi & Review
 - **Prompt mandiri**: sertakan tujuan, path file, acceptance, & tag mode di setiap `invoke_subagent`.

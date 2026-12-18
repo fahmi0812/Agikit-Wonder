@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lumitome self-test suite (Tests #1-#34)."""
+"""Lumitome self-test suite (Tests #1-#35)."""
 
 import io
 import json
@@ -25,6 +25,8 @@ from lumi_ctl import (
     _resolve_plugin_data_dir,
     build_review_packet,
     digest_text,
+    format_status,
+    infer_reviewer_axis,
     load_state,
     load_witness,
     resolve_role_model,
@@ -100,30 +102,65 @@ def run_self_test() -> int:
         })
         assert res_sub_pre == {}, f"Expected empty PreInvocation for subagent: {res_sub_pre}"
 
-        # 3. Verify all 5 modes via PreInvocation switch + role model mappings
+        # 3. Verify all 5 modes via PreInvocation switch + role model mappings (v2.7)
         expected = {
-            "low": ("flash", "flash_lite", "flash_lite", "flash"),
-            "normal": ("flash", "flash_lite", "flash", "flash"),
-            "medium": ("flash", "flash_lite", "flash", "pro"),
-            "high": ("pro", "flash_lite", "flash", "pro"),
-            "ultra": ("pro", "flash_lite", "inherit", "pro"),
+            "low": (
+                "Gemini Helium (High)",
+                "Gemini Helium (Low)",
+                "Gemini Helium (Medium)",
+                "Gemini Neon (Medium)",
+                "Gemini Neon (Medium)",
+            ),
+            "normal": (
+                "Gemini Neon (Medium)",
+                "Gemini Helium (Medium)",
+                "Gemini Helium (High)",
+                "Gemini Neon (High)",
+                "Gemini Neon (High)",
+            ),
+            "medium": (
+                "Gemini Neon (High)",
+                "Gemini Helium (Medium)",
+                "Gemini Neon (High)",
+                "Gemini Neon (XHigh)",
+                "Gemini Neon (High)",
+            ),
+            "high": (
+                "Gemini Carbon (Medium)",
+                "Gemini Helium (Medium)",
+                "Gemini Neon (High)",
+                "Gemini Carbon (Medium)",
+                "Gemini Carbon (Medium)",
+            ),
+            "ultra": (
+                "Gemini Carbon (High)",
+                "Gemini Helium (Medium)",
+                "Gemini Neon (XHigh)",
+                "Gemini Carbon (High)",
+                "Gemini Carbon (High)",
+            ),
         }
-        for m, (t_m, s_m, b_m, r_m) in expected.items():
+        for m, (t_m, s_m, b_m, r_m, c_m) in expected.items():
+            parent_m = "Gemini Neon (Medium)" if m == "ultra" else "Gemini Carbon (Medium)"
             res = call_hook({
                 "hookEventName": "PreInvocation",
                 "conversationId": "conv-1",
                 "transcriptPath": str(orch_transcript),
-                "modelName": "Gemini 4 Neon (ExtraHigh)" if m == "ultra" else "Gemini 4 Carbon (Medium)",
+                "modelName": parent_m,
                 "lastUserInput": f"/lumitome-{m}",
             })
             assert "injectSteps" in res and len(res["injectSteps"]) == 1, f"PreInvocation failed for {m}: {res}"
             assert resolve_role_model(m, "lumi-thinking") == t_m
             assert resolve_role_model(m, "lumi-search") == s_m
-            parent_m = "Gemini 4 Neon (ExtraHigh)" if m == "ultra" else "Gemini 4 Carbon (Medium)"
             assert resolve_role_model(m, "lumi-builder", parent_m) == b_m
             assert resolve_role_model(m, "lumi-reviewer") == r_m
+            assert resolve_role_model(m, "agikit-design-critic") == c_m
 
-        assert resolve_role_model("ultra", "lumi-builder", "Gemini 4 Carbon (Medium)") == "flash"
+        assert resolve_role_model("high", "lumi-reviewer", axis="spec") == "Gemini Neon (High)"
+        assert resolve_role_model("high", "lumi-reviewer", axis="standards") == "Gemini Carbon (Medium)"
+        assert resolve_role_model("high", "lumi-reviewer", axis="") == "Gemini Carbon (Medium)"
+        for pm_ultra in ("Gemini Carbon (Medium)", "Gemini Neon (Medium)", "Gemini Neon (High)", "Gemini Neon (ExtraHigh)", ""):
+            assert resolve_role_model("ultra", "lumi-builder", pm_ultra) == "Gemini Neon (XHigh)"
 
         # 4. PreToolUse orchestrator edit_file -> deny; subagent (line 0 SYSTEM_SDK + line 1 sender=) -> allow
         call_hook({
@@ -151,19 +188,69 @@ def run_self_test() -> int:
         })
         assert res_edit_sub.get("decision") == "allow", f"Expected allow on subagent edit_file: {res_edit_sub}"
 
-        # 5. PreToolUse invoke_subagent Model auto-overwrite
+        # 5. PreToolUse invoke_subagent Model auto-overwrite (v2.7)
         res_sub_ow = call_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "conv-2",
             "transcriptPath": str(orch_transcript),
-            "modelName": "Gemini 4 Carbon (Medium)",
+            "modelName": "Gemini Carbon (Medium)",
             "toolCall": {
                 "id": "3",
                 "name": "invoke_subagent",
-                "args": {"TypeName": "lumi-thinking", "Role": "Architect", "Prompt": "Plan", "Model": "flash"},
+                "args": {"TypeName": "lumi-thinking", "Role": "Architect", "Prompt": "Plan", "Model": "Gemini Neon (High)"},
             },
         })
-        assert res_sub_ow.get("decision") == "allow" and res_sub_ow.get("overwrite") == {"Model": "pro"}
+        assert res_sub_ow.get("decision") == "allow" and res_sub_ow.get("overwrite") == {"Model": "Gemini Carbon (Medium)"}
+
+        for tc_id, tname, role_s, prompt_s, given_m, exp_m in (
+            ("3b", "lumi-reviewer", "[Reviewer-Spec] Audit acceptance", "Check tests", "Gemini Carbon (Medium)", "Gemini Neon (High)"),
+            ("3c", "lumi-reviewer", "[Reviewer-Standards] Audit diff", "Check hygiene", "Gemini Neon (High)", "Gemini Carbon (Medium)"),
+            ("3d", "lumi-reviewer", "Reviewer", "Cek spec dan standards", "Gemini Neon (High)", "Gemini Carbon (Medium)"),
+            ("3e", "agikit-design-critic", "[Design Critic]", "Audit UI", "Gemini Neon (High)", "Gemini Carbon (Medium)"),
+        ):
+            res_ow = call_hook({
+                "hookEventName": "PreToolUse",
+                "conversationId": "conv-2",
+                "transcriptPath": str(orch_transcript),
+                "modelName": "Gemini Carbon (Medium)",
+                "toolCall": {
+                    "id": tc_id,
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": tname, "Role": role_s, "Prompt": prompt_s, "Model": given_m},
+                },
+            })
+            assert res_ow.get("decision") == "allow" and res_ow.get("overwrite") == {"Model": exp_m}, (
+                f"Expected overwrite to {exp_m} for {tc_id}, got: {res_ow}"
+            )
+
+        call_hook({
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-ultra-ow",
+            "transcriptPath": str(orch_transcript),
+            "modelName": "Gemini Neon (Medium)",
+            "lastUserInput": "/lumitome-ultra",
+        })
+        res_ultra_b = call_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-ultra-ow",
+            "transcriptPath": str(orch_transcript),
+            "modelName": "Gemini Neon (Medium)",
+            "toolCall": {
+                "id": "3f",
+                "name": "invoke_subagent",
+                "args": {"TypeName": "lumi-builder", "Role": "[Builder]", "Prompt": "Implement", "Model": "inherit"},
+            },
+        })
+        assert res_ultra_b.get("decision") == "allow" and res_ultra_b.get("overwrite") == {"Model": "Gemini Neon (XHigh)"}, (
+            f"Ultra builder anti-downgrade failed: {res_ultra_b}"
+        )
+        call_hook({
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-2-restore",
+            "transcriptPath": str(orch_transcript),
+            "modelName": "Gemini Carbon (Medium)",
+            "lastUserInput": "/lumitome-high",
+        })
 
         # 6. Global Safety Guard
         for tr in (orch_transcript, sub_transcript):
@@ -1992,6 +2079,58 @@ def run_self_test() -> int:
         resolved_sb = _resolve_plugin_data_dir(_script_file=p1_script, _home_dir=sandbox_home).resolve()
         expected_sb = (sandbox_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome").resolve()
         assert resolved_sb == expected_sb, f"Sandbox escaped: expected {expected_sb}, got {resolved_sb}"
+
+        # Test #35: v2.7 Axis Inference, Protocol/Badge/Status Formatting & Zero Legacy Models
+        from lumi_hook import build_protocol_message, build_user_badge
+
+        assert infer_reviewer_axis("[Reviewer-Spec] Verify", "") == "spec"
+        assert infer_reviewer_axis("[Reviewer-Standards] Audit", "") == "standards"
+        assert infer_reviewer_axis("[Reviewer-Spec & Adversarial]", "") == "spec"
+        assert infer_reviewer_axis("[Reviewer-Standards & Security]", "") == "standards"
+        assert infer_reviewer_axis("Spec checker", "") == "spec"
+        assert infer_reviewer_axis("Standards audit", "") == "standards"
+        assert infer_reviewer_axis("Reviewer", "[Spec] Check acceptance") == "spec"
+        assert infer_reviewer_axis("Reviewer", "[Reviewer-Standards] Check diff") == "standards"
+        assert infer_reviewer_axis("Reviewer", "Check spec and standards") == ""
+        assert infer_reviewer_axis("Reviewer", "[Spec] and [Standards]") == ""
+        assert infer_reviewer_axis("[Spec] & [Standards]", "no bracket") == ""
+        assert infer_reviewer_axis("[Spec] & [Standards]", "Delegasi ke [Reviewer-Spec]") == ""
+        assert infer_reviewer_axis("[Reviewer-Spec & Standards]", "Focus on [Spec]") == ""
+        assert infer_reviewer_axis("[specific] module audit", "") == ""
+        assert infer_reviewer_axis("[Reviewer-Specification]", "") == ""
+        assert infer_reviewer_axis("Inspect code", "") == ""
+        assert infer_reviewer_axis("Standardize style", "") == ""
+        assert infer_reviewer_axis("Reviewer", "[Spec & Adversarial] Check tests") == "spec"
+        assert infer_reviewer_axis("Reviewer", "[Standards & Security] Check diff") == "standards"
+
+        msg_high = build_protocol_message({"mode": "high", "flow": "paralel"}, "Gemini Carbon (Medium)")
+        assert "Role=`[Reviewer-Spec] ...` Model=`Gemini Neon (High)` || Role=`[Reviewer-Standards] ...` Model=`Gemini Carbon (Medium)`" in msg_high
+        assert "TypeName=`agikit-design-critic`, Model=`Gemini Carbon (Medium)`" in msg_high
+        assert "Helium->flash_lite" in msg_high and "Neon->flash" in msg_high and "Carbon->pro" in msg_high
+
+        msg_ultra = build_protocol_message({"mode": "ultra", "flow": "serial"}, "Gemini Neon (Medium)")
+        assert "Gemini Neon (XHigh)" in msg_ultra
+        assert "TypeName=`agikit-design-critic`, Model=`Gemini Carbon (High)`" in msg_ultra
+        assert "Helium->flash_lite" in msg_ultra
+
+        badge_high = build_user_badge({"mode": "high", "flow": "paralel"}, "Gemini Carbon (Medium)")
+        assert "Gemini Neon (High) [Spec] || Gemini Carbon (Medium) [Standards]" in badge_high
+        assert "Design Critic: `Gemini Carbon (Medium)`" in badge_high
+
+        status_high = format_status({"enabled": True, "mode": "high", "flow": "paralel"})
+        assert "lumi-reviewer=Gemini Neon (High) (Spec) || Gemini Carbon (Medium) (Standards)" in status_high
+        assert "agikit-design-critic=Gemini Carbon (Medium)" in status_high
+
+        status_med = format_status({"enabled": True, "mode": "medium", "flow": "serial"})
+        assert "lumi-reviewer=Gemini Neon (XHigh)" in status_med
+        assert "agikit-design-critic=Gemini Neon (High)" in status_med
+
+        legacy_models = {"flash", "flash_lite", "pro", "inherit"}
+        for m_key, m_cfg in MODES.items():
+            for r_key, r_model in m_cfg["models"].items():
+                assert r_model not in legacy_models, f"Legacy model {r_model!r} left in MODES[{m_key}]['models'][{r_key}]"
+            for ax_key, ax_model in (m_cfg.get("reviewer_axes") or {}).items():
+                assert ax_model not in legacy_models, f"Legacy model {ax_model!r} left in MODES[{m_key}]['reviewer_axes'][{ax_key}]"
 
     print("SELF_TEST_OK")
     return 0

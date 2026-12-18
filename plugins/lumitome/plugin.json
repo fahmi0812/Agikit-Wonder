@@ -1,7 +1,7 @@
 {
   "name": "lumitome",
   "displayName": "Lumitome Agentic Modes",
-  "version": "1.0.0",
+  "version": "2.7.0",
   "description": "Delegasi 4 peran ala Lumitome (Thinking, Search, Builder, Reviewer) dengan 5 preset mode (Low, Normal, Medium, High, Ultra), penegakan hook, protokol BLOCKED, dan Done-Gate.",
   "homepage": "https://github.com/fahmi0812/Agikit-Wonder",
   "repository": {

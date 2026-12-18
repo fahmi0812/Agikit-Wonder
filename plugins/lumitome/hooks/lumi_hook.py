@@ -18,6 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from lumi_ctl import (
     MODES,
     get_state_path,
+    infer_reviewer_axis,
     load_state,
     load_witness,
     resolve_role_model,
@@ -273,6 +274,16 @@ def build_protocol_message(state: dict, parent_model_name: str) -> str:
     m_search = resolve_role_model(mode_key, "lumi-search", parent_model_name)
     m_build = resolve_role_model(mode_key, "lumi-builder", parent_model_name)
     m_review = resolve_role_model(mode_key, "lumi-reviewer", parent_model_name)
+    m_critic = resolve_role_model(mode_key, "agikit-design-critic", parent_model_name)
+    axes = cfg.get("reviewer_axes") or {}
+    if axes.get("spec") and axes.get("standards") and axes["spec"] != axes["standards"]:
+        reviewer_line = (
+            f"- Audit/verifikasi -> TypeName=`lumi-reviewer`, "
+            f"Role=`[Reviewer-Spec] ...` Model=`{axes['spec']}` || "
+            f"Role=`[Reviewer-Standards] ...` Model=`{axes['standards']}`\n"
+        )
+    else:
+        reviewer_line = f"- Audit/verifikasi -> TypeName=`lumi-reviewer`, Model=`{m_review}`, Role=`[Reviewer] ...`\n"
     flow_note = "paralel maks 3 bila independen" if flow == "paralel" else "serial"
     return (
         f"[Mode Lumitome ON — {cfg['label']} | {flow}] "
@@ -281,8 +292,10 @@ def build_protocol_message(state: dict, parent_model_name: str) -> str:
         f"- Perencanaan/spec/re-plan -> TypeName=`lumi-thinking`, Model=`{m_think}`, Role=`[Thinking] ...`\n"
         f"- Cari/peta kode -> TypeName=`lumi-search`, Model=`{m_search}`, Role=`[Search] ...`\n"
         f"- Implementasi/edit/test -> TypeName=`lumi-builder`, Model=`{m_build}`, Role=`[Builder] ...`\n"
-        f"- Audit/verifikasi -> TypeName=`lumi-reviewer`, Model=`{m_review}`, Role=`[Reviewer] ...`\n"
+        f"{reviewer_line}"
+        f"- Audit desain UI/3D -> TypeName=`agikit-design-critic`, Model=`{m_critic}`, Role=`[Design Critic] ...`\n"
         f"Alur: thinking -> search -> builder -> reviewer ({flow_note}). {cfg['rigor']} "
+        "Fallback Antigravity lama (jika enum eksplisit tidak tersedia): Helium->flash_lite, Neon->flash, Carbon->pro. "
         "Prompt delegasi wajib mandiri (tugas + file + acceptance + tag mode). "
         "Worker mentok wajib lapor `BLOCKED` ke kamu (satu pintu tanya ke user; maks 3 iterasi gagal -> anti-spin)."
     )
@@ -295,9 +308,16 @@ def build_user_badge(state: dict, parent_model_name: str) -> str:
     m_search = resolve_role_model(mode_key, "lumi-search", parent_model_name)
     m_build = resolve_role_model(mode_key, "lumi-builder", parent_model_name)
     m_review = resolve_role_model(mode_key, "lumi-reviewer", parent_model_name)
+    m_critic = resolve_role_model(mode_key, "agikit-design-critic", parent_model_name)
+    axes = cfg.get("reviewer_axes") or {}
+    if axes.get("spec") and axes.get("standards") and axes["spec"] != axes["standards"]:
+        review_badge = f"{axes['spec']} [Spec] || {axes['standards']} [Standards]"
+    else:
+        review_badge = m_review
     return (
         f"> **{cfg['label']} aktif** (`{state['flow']}`) — "
-        f"Thinking: `{m_think}` · Search: `{m_search}` · Builder: `{m_build}` · Reviewer: `{m_review}`"
+        f"Thinking: `{m_think}` · Search: `{m_search}` · Builder: `{m_build}` · "
+        f"Reviewer: `{review_badge}` · Design Critic: `{m_critic}`"
     )
 
 
@@ -1093,7 +1113,10 @@ def handle_pre_tool_use(
     if tool_name == "invoke_subagent":
         type_name = str(args.get("TypeName") or "")
         if type_name in LUMITOME_ROLES:
-            target_model = resolve_role_model(mode_key, type_name, parent_model)
+            axis = ""
+            if type_name == "lumi-reviewer":
+                axis = infer_reviewer_axis(str(args.get("Role") or ""), str(args.get("Prompt") or ""))
+            target_model = resolve_role_model(mode_key, type_name, parent_model, axis=axis)
             if args.get("Model") != target_model:
                 return {"decision": "allow", "overwrite": {"Model": target_model}}
         return {"decision": "allow"}
