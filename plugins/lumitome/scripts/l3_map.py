@@ -140,7 +140,7 @@ def generate_structural_map(
     boundaries_lines = [
         "## Boundaries",
         "- Secrets (`.env*`, `~/.ssh/id_*`, credentials) & `.git/hooks` diblokir.",
-        "- Gunakan MCP `lumitome-codemem` (di repo git) untuk pencarian AST/call-graph hemat konteks.",
+        "- Gunakan MCP `lumitome-codemem` untuk pencarian AST/call-graph hemat konteks.",
     ]
 
     if skip_if_agy_fast and _is_agy_fast_installed(ws):

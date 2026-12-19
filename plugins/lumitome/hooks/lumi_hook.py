@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Lumitome lifecycle hook engine for Antigravity (SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop)."""
 
+from __future__ import annotations
+
 import collections
 import datetime
 import json
@@ -9,22 +11,43 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+_CTL_LOADED = False
 
-from lumi_ctl import (
-    MODES,
-    get_state_path,
-    infer_reviewer_axis,
-    load_state,
-    load_witness,
-    resolve_role_model,
-    save_state,
-    save_witness,
-)  # noqa: E402
+MODES: Any = None
+get_state_path: Any = None
+infer_reviewer_axis: Any = None
+load_state: Any = None
+load_witness: Any = None
+resolve_role_model: Any = None
+save_state: Any = None
+save_witness: Any = None
+
+
+def _ensure_ctl() -> None:
+    global _CTL_LOADED
+    if _CTL_LOADED:
+        return
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    import lumi_ctl
+
+    g = globals()
+    for name in (
+        "MODES",
+        "get_state_path",
+        "infer_reviewer_axis",
+        "load_state",
+        "load_witness",
+        "resolve_role_model",
+        "save_state",
+        "save_witness",
+    ):
+        if g.get(name) is None:
+            g[name] = getattr(lumi_ctl, name)
+    _CTL_LOADED = True
 
 LUMITOME_ROLES = ("lumi-thinking", "lumi-search", "lumi-builder", "lumi-reviewer", "agikit-design-critic")
 
@@ -118,6 +141,18 @@ def _parse_invocation_num(val) -> int:
         except Exception:
             return 0
     return 0
+
+
+def _is_non_code_tool_call(tc: dict) -> bool:
+    args = tc.get("args")
+    if not isinstance(args, dict):
+        return False
+    target_path = str(args.get("Path") or "")
+    if not target_path:
+        return False
+    base_lower = os.path.basename(target_path.replace("\\", "/")).lower()
+    ext_lower = os.path.splitext(base_lower)[1]
+    return base_lower in NON_CODE_NAMES or ext_lower in NON_CODE_EXTS
 
 
 def emit(obj: dict) -> None:
@@ -267,6 +302,7 @@ def detect_mode_command(text: str) -> tuple[str | None, str | None]:
 
 
 def build_protocol_message(state: dict, parent_model_name: str) -> str:
+    _ensure_ctl()
     mode_key = state["mode"]
     flow = state["flow"]
     cfg = MODES[mode_key]
@@ -302,6 +338,7 @@ def build_protocol_message(state: dict, parent_model_name: str) -> str:
 
 
 def build_user_badge(state: dict, parent_model_name: str) -> str:
+    _ensure_ctl()
     mode_key = state["mode"]
     cfg = MODES[mode_key]
     m_think = resolve_role_model(mode_key, "lumi-thinking", parent_model_name)
@@ -322,6 +359,7 @@ def build_user_badge(state: dict, parent_model_name: str) -> str:
 
 
 def handle_session_start(payload: dict, state: dict, session: str) -> dict:
+    _ensure_ctl()
     if not state.get("enabled", True) or session != "orchestrator":
         return {}
     home_path = Path(os.path.expanduser("~")).resolve()
@@ -363,6 +401,7 @@ def handle_session_start(payload: dict, state: dict, session: str) -> dict:
 
 
 def handle_pre_invocation(payload: dict, state: dict, session: str) -> dict:
+    _ensure_ctl()
     if session != "orchestrator":
         return {}
 
@@ -1096,6 +1135,7 @@ def handle_pre_tool_use(
                 "reason": "[Lumitome TCB Guard] Modifikasi .git/hooks atau .git/config diblokir.",
             }
 
+    _ensure_ctl()
     if state is None:
         state = load_state()
     if not state.get("enabled", True):
@@ -1368,7 +1408,7 @@ def _classify_single_segment(seg: str) -> Optional[str]:
         base = os.path.basename(script_tok.replace("\\", "/")).lower()
         if base in ("lumi_ctl.py", "skill_router.py") and "--self-test" in rest_toks:
             return "test"
-        if base == "install.py" and "--verify" in rest_toks:
+        if base == "install.py" and ("--verify" in rest_toks or "--verify-only" in rest_toks):
             return "test"
         if re.fullmatch(r"test\w*\.py", base):
             return "test"
@@ -1485,6 +1525,7 @@ def handle_post_tool_use(payload: dict) -> dict:
             if merged.get(seg_ws) != "test":
                 merged[seg_ws] = seg_tier
 
+        _ensure_ctl()
         for seg_ws, seg_tier in merged.items():
             existing = load_witness(seg_ws)
             if seg_tier == "syntax" and not err and existing and existing.get("status") == "FAILED":
@@ -1509,15 +1550,14 @@ def handle_post_tool_use(payload: dict) -> dict:
         if _is_artifact_path(target_path, artifact_dir):
             return {}
 
-        base_lower = os.path.basename(target_path).lower()
-        ext_lower = os.path.splitext(base_lower)[1]
-        if base_lower in NON_CODE_NAMES or ext_lower in NON_CODE_EXTS:
+        if _is_non_code_tool_call(tool_call):
             return {}
 
         ws = _match_workspace_root(target_path, roots, base_cwd)
         if not ws:
             return {}
 
+        _ensure_ctl()
         witness = load_witness(ws)
         current_status = witness.get("status") if witness else None
         if current_status == "FAILED":
@@ -1763,6 +1803,7 @@ def handle_stop(payload: dict, state: dict, session: str) -> dict:
     if not transcript_path or not os.path.isfile(transcript_path):
         return {"decision": "allow"}
 
+    _ensure_ctl()
     try:
         turn_rows, user_row = _read_last_turn_rows(transcript_path)
         if not turn_rows and user_row is None:
@@ -1950,18 +1991,45 @@ def main() -> int:
     except Exception:
         emit({})
         return 0
+    if not isinstance(payload, dict):
+        emit({})
+        return 0
 
-    event = str(payload.get("hookEventName") or "")
+    event = str(
+        payload.get("hookEventName")
+        or payload.get("hook_event_name")
+        or payload.get("event")
+        or ""
+    )
+
+    # Zero-I/O fast-paths (before loading lumi_ctl)
     if event == "PreInvocation":
         inv_num = _parse_invocation_num(payload.get("invocationNum", 0))
         last_input = str(payload.get("lastUserInput") or "")
-        if inv_num > 0 and detect_mode_command(last_input) == (None, None):
+        if inv_num > 0 and (
+            "lumitome" not in last_input.lower()
+            or detect_mode_command(last_input) == (None, None)
+        ):
             emit({})
             return 0
+    elif event == "Stop":
+        if not payload.get("fullyIdle") or payload.get("terminationReason") != "NO_TOOL_CALL":
+            emit({"decision": "allow"})
+            return 0
     elif event == "PostToolUse":
+        tc = payload.get("toolCall")
+        tool_name = str(tc.get("name") or "") if isinstance(tc, dict) else ""
+        if tool_name in ("edit_file", "write_file") and (
+            payload.get("error") or _is_non_code_tool_call(tc)
+        ):
+            emit({})
+            return 0
+
+    _ensure_ctl()
+    if event == "PostToolUse":
         emit(handle_post_tool_use(payload))
         return 0
-    elif event == "PreToolUse":
+    if event == "PreToolUse":
         emit(handle_pre_tool_use(payload))
         return 0
 

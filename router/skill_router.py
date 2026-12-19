@@ -98,6 +98,15 @@ def _read_frontmatter_meta(path: Path, max_lines: int = 512) -> dict:
     return {}
 
 
+_NEGATION_TAIL_RE = re.compile(
+    r"(?i)\b(?:not for|do not use for|don't use for|bukan untuk|jangan untuk)\b.*"
+)
+
+
+def _strip_negation_tail(text: str) -> str:
+    return _NEGATION_TAIL_RE.sub("", text or "").strip()
+
+
 def tokenize(text):
     tokens = re.findall(r'\b[a-zA-Z0-9_-]{2,}\b', text.lower())
     return [t for t in tokens if t not in STOPWORDS]
@@ -141,8 +150,9 @@ class SkillRouter:
                         domain = parts[i - 1]
                         break
                 
+                index_desc = _strip_negation_tail(desc)
                 if domain == "general":
-                    name_desc_tokens = set(tokenize(name + " " + desc))
+                    name_desc_tokens = set(tokenize(name + " " + index_desc))
                     for dom, aliases in DOMAIN_ALIASES.items():
                         if any(alias in name_desc_tokens for alias in aliases):
                             domain = dom
@@ -158,10 +168,10 @@ class SkillRouter:
                     "description": desc,
                     "domain": domain,
                     "path": rel_path,
-                    "tokens": tokenize(name + " " + desc + " " + domain),
+                    "tokens": tokenize(name + " " + index_desc + " " + domain),
                     "_name_tokens": tokenize(name),
                     "_domain_tokens": tokenize(domain),
-                    "_desc_tokens": tokenize(desc),
+                    "_desc_tokens": tokenize(index_desc),
                     "_depth": len(path.parts)
                 })
             except Exception as e:
@@ -291,13 +301,58 @@ def main():
         return
 
     if args.self_test:
-        res1 = router.search("bikin scene blender 3d dan render remotion", top=5)
-        res2 = router.search("buat game godot 2d", top=5)
-        if res1 and res2:
+        golden_cases = [
+            ("rapikan bahasa indonesia teks ai humanizer", "humanizer-id"),
+            ("rewrite ai sounding english prose dashes triads", "humanizer-en"),
+            ("skripsi bahasa indonesia eyd typst kampus", "laporan-generator"),
+            ("build professional landing page anti slop taste", "taste-skill"),
+            ("ui animation easing popover origin tooltip polish", "emil-design-eng"),
+            ("architecture workflow sequence diagram html svg", "archify"),
+            ("owasp security audit authentication vulnerability", "owasp-security"),
+            ("build123d parametric cad step stl model", "cad"),
+            ("buat game godot 2d tilemap camera2d", "godot-2d"),
+            ("godot gdunit testing debug profiler", "godot-testing-debug"),
+            ("blender 3d modeling rigging pbr animation", "blender-pro"),
+            ("stealth browser cloakbrowser anti bot automation", "stealth-browser"),
+            ("aktifkan mode lumitome-high reviewer spec standards", "lumitome-high"),
+        ]
+        failures = []
+        for q, expected in golden_cases:
+            res = router.search(q, top=3)
+            top_names = [item["name"] for item in res]
+            if expected not in top_names:
+                failures.append(f"query={q!r} expected={expected!r} got={top_names}")
+
+        # Verify negation tail stripping prevents negative triggers from poisoning BM25
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="skill_router_neg_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            s1 = tmp_root / "id-only"
+            s2 = tmp_root / "en-only"
+            s1.mkdir()
+            s2.mkdir()
+            (s1 / "SKILL.md").write_text(
+                "---\nname: id-only\ndescription: Sunting naskah akademik Indonesia. Not for English prose.\n---\n",
+                encoding="utf-8",
+            )
+            (s2 / "SKILL.md").write_text(
+                "---\nname: en-only\ndescription: Edit English prose and essays.\n---\n",
+                encoding="utf-8",
+            )
+            neg_router = SkillRouter(tmp_root)
+            neg_skills = {s["name"]: s for s in neg_router.skills}
+            if "english" in neg_skills["id-only"]["_desc_tokens"]:
+                failures.append("negation tail not stripped from id-only _desc_tokens")
+            neg_res = neg_router.search("english prose", top=2)
+            if not neg_res or neg_res[0]["name"] != "en-only":
+                failures.append(f"negation query ranked wrong top skill: {neg_res}")
+
+        if not failures:
             print("SKILL_ROUTER_OK")
             sys.exit(0)
         else:
-            print("SKILL_ROUTER_FAIL: empty results", file=sys.stderr)
+            for fail in failures:
+                print(f"SKILL_ROUTER_FAIL: {fail}", file=sys.stderr)
             sys.exit(1)
 
     if not args.query and not args.gen_catalog:

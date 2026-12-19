@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lumitome self-test suite (Tests #1-#35)."""
+"""Lumitome self-test suite (Tests #1-#38)."""
 
 import io
 import json
@@ -331,26 +331,64 @@ def run_self_test() -> int:
         })
         assert json.loads(w_file.read_text(encoding="utf-8"))["status"] == "FAILED"
 
-        # 8. codemem_shim.py non-git fallback responds to initialize & tools/list
+        # 8. codemem_shim.py sandboxed opt-out, missing-binary fallback, and default-ON _is_enabled
         shim_in = (
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             + "\n"
         )
-        env_codemem = os.environ.copy()
-        env_codemem.pop("LUMI_CODEMEM", None)
-        shim_proc = subprocess.run(
-            [sys.executable, str(shim_path), "/nonexistent/codebase-memory-mcp"],
+        shim8_sandbox = tmp / "shim8_sandbox"
+        shim8_sandbox.mkdir(parents=True, exist_ok=True)
+        shim8_sb = shim8_sandbox / "codemem_shim.py"
+        shutil.copy2(shim_path, shim8_sb)
+        shim8_home = tmp / "shim8_empty_home"
+        shim8_home.mkdir(parents=True, exist_ok=True)
+        env_codemem_base = {
+            "PATH": "",
+            "HOME": str(shim8_home),
+            "USERPROFILE": str(shim8_home),
+            "PLUGIN_DATA": str(tmp / "shim8_empty_pd"),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        }
+        # (a) Explicit opt-out LUMI_CODEMEM=0 -> tools == []
+        env_cm_off = dict(env_codemem_base, LUMI_CODEMEM="0")
+        shim_off_proc = subprocess.run(
+            [sys.executable, str(shim8_sb), "/nonexistent/codebase-memory-mcp"],
             input=shim_in,
             text=True,
             capture_output=True,
             cwd=str(ws),
-            env=env_codemem,
+            env=env_cm_off,
+            timeout=5,
             check=True,
         )
-        shim_lines = [json.loads(l) for l in shim_proc.stdout.strip().splitlines() if l.strip()]
-        assert len(shim_lines) == 2 and shim_lines[1]["result"]["tools"] == []
+        shim_off_lines = [json.loads(l) for l in shim_off_proc.stdout.strip().splitlines() if l.strip()]
+        assert len(shim_off_lines) == 2 and shim_off_lines[1]["result"]["tools"] == [], (
+            f"Expected noop tools=[] for LUMI_CODEMEM=0: {shim_off_lines}"
+        )
+        # (b) Missing binary (default LUMI_CODEMEM unset) -> tools == []
+        shim_miss_proc = subprocess.run(
+            [sys.executable, str(shim8_sb), "/nonexistent/codebase-memory-mcp"],
+            input=shim_in,
+            text=True,
+            capture_output=True,
+            cwd=str(ws),
+            env=env_codemem_base,
+            timeout=5,
+            check=True,
+        )
+        shim_miss_lines = [json.loads(l) for l in shim_miss_proc.stdout.strip().splitlines() if l.strip()]
+        assert len(shim_miss_lines) == 2 and shim_miss_lines[1]["result"]["tools"] == [], (
+            f"Expected noop tools=[] for missing binary: {shim_miss_lines}"
+        )
+        # (c) Default-ON: empty env flag with existing binary file -> _is_enabled is True
+        import codemem_shim as _cm_mod
+        dummy_cm_bin = shim8_sandbox / "dummy-codemem"
+        dummy_cm_bin.write_bytes(b"#!/bin/sh\nexit 0\n")
+        assert _cm_mod._is_enabled("", str(dummy_cm_bin)) is True
+        assert _cm_mod._is_enabled("0", str(dummy_cm_bin)) is False
+        assert _cm_mod._is_enabled("", str(shim8_sandbox / "missing-codemem")) is False
 
         # 8b. fastsh_shim.py with LUMI_FASTSH=0 fallback responds to initialize & tools/list (`tools == []`)
         fastsh_path = hook_path.parent.parent / "scripts" / "fastsh_shim.py"
@@ -2131,6 +2169,191 @@ def run_self_test() -> int:
                 assert r_model not in legacy_models, f"Legacy model {r_model!r} left in MODES[{m_key}]['models'][{r_key}]"
             for ax_key, ax_model in (m_cfg.get("reviewer_axes") or {}).items():
                 assert ax_model not in legacy_models, f"Legacy model {ax_model!r} left in MODES[{m_key}]['reviewer_axes'][{ax_key}]"
+
+        # Test #36: Lazy lumi_ctl Fast-Paths (PreInvocation & Stop) + --verify-only Classification
+        from lumi_hook import _classify_single_segment
+
+        assert _classify_single_segment("python3 scripts/install.py --verify-only") == "test"
+
+        lazy_harness = (
+            "import io, json, sys\n"
+            f"sys.path.insert(0, {str(hook_path.parent)!r})\n"
+            "import lumi_hook\n"
+            "payload = json.loads(sys.argv[1])\n"
+            "sys.stdin = io.StringIO(json.dumps(payload))\n"
+            "buf = io.StringIO()\n"
+            "sys.stdout = buf\n"
+            "rc = lumi_hook.main()\n"
+            "sys.stdout = sys.__stdout__\n"
+            "print(json.dumps({'rc': rc, 'out': buf.getvalue().strip(), 'ctl_loaded': 'lumi_ctl' in sys.modules}))\n"
+        )
+        p_lazy_pre = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                lazy_harness,
+                json.dumps({"hookEventName": "PreInvocation", "invocationNum": 1, "lastUserInput": "cek status"}),
+            ],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        res_lazy_pre = json.loads(p_lazy_pre.stdout.strip())
+        assert res_lazy_pre["rc"] == 0 and res_lazy_pre["out"] == "{}" and res_lazy_pre["ctl_loaded"] is False, (
+            f"PreInvocation fast-path loaded lumi_ctl or unexpected output: {res_lazy_pre}"
+        )
+
+        p_lazy_stop = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                lazy_harness,
+                json.dumps({"hookEventName": "Stop", "fullyIdle": False, "terminationReason": "TOOL_CALL"}),
+            ],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        res_lazy_stop = json.loads(p_lazy_stop.stdout.strip())
+        assert (
+            res_lazy_stop["rc"] == 0
+            and json.loads(res_lazy_stop["out"]) == {"decision": "allow"}
+            and res_lazy_stop["ctl_loaded"] is False
+        ), f"Stop fast-path loaded lumi_ctl or unexpected output: {res_lazy_stop}"
+
+        # Test #37: Eggbot v2.8 Limits, Dangling Reference Check, & taste-skill Claude Stop Hook
+        if install_py.is_file():
+            egg37_base = tmp / "egg37"
+            egg37_base.mkdir(parents=True, exist_ok=True)
+
+            def _make_egg_fixture(case_name: str, skill_text: str) -> Path:
+                p_root = egg37_base / case_name
+                s_dir = p_root / "demo" / "skills" / "demo-skill"
+                s_dir.mkdir(parents=True, exist_ok=True)
+                (p_root / "demo" / "plugin.json").write_text(json.dumps({"name": "demo"}), encoding="utf-8")
+                (s_dir / "SKILL.md").write_text(skill_text, encoding="utf-8")
+                return p_root
+
+            # (a) SKILL.md > 24000 B -> FAIL
+            p_big = _make_egg_fixture(
+                "big_skill",
+                "---\nname: demo-skill\ndescription: valid desc\n---\n" + ("x" * 24100) + "\n",
+            )
+            ok_big, msgs_big = inst_mod.validate_plugins_eggbot(p_big)
+            assert not ok_big and any("24000" in m for m in msgs_big), f"Expected >24000B fail: {msgs_big}"
+
+            # (b) name > 64 chars -> FAIL
+            p_name = _make_egg_fixture(
+                "long_name",
+                f"---\nname: {'a' * 65}\ndescription: valid desc\n---\nbody\n",
+            )
+            ok_name, msgs_name = inst_mod.validate_plugins_eggbot(p_name)
+            assert not ok_name and any("64" in m for m in msgs_name), f"Expected name >64 fail: {msgs_name}"
+
+            # (c) description > 1024 chars -> FAIL
+            p_desc = _make_egg_fixture(
+                "long_desc",
+                f"---\nname: demo-skill\ndescription: {'d' * 1025}\n---\nbody\n",
+            )
+            ok_desc, msgs_desc = inst_mod.validate_plugins_eggbot(p_desc)
+            assert not ok_desc and any("1024" in m for m in msgs_desc), f"Expected desc >1024 fail: {msgs_desc}"
+
+            # (d) Dangling references/missing.md -> FAIL
+            p_dangling = _make_egg_fixture(
+                "dangling_ref",
+                "---\nname: demo-skill\ndescription: valid desc\n---\nSee `references/missing.md`.\n",
+            )
+            ok_dang, msgs_dang = inst_mod.validate_plugins_eggbot(p_dangling)
+            assert not ok_dang and any("references/missing.md" in m for m in msgs_dang), (
+                f"Expected dangling reference fail: {msgs_dang}"
+            )
+
+            # (e) Real repo plugins/ passes Eggbot v2.8 with allow_placeholders=True (8 plugins, 78 skills)
+            repo_egg_ok, repo_egg_msgs = inst_mod.validate_plugins_eggbot(
+                plugins_parent, allow_placeholders=True
+            )
+            assert repo_egg_ok and any("PASS (8 plugins, 78 skills)" in m for m in repo_egg_msgs), (
+                f"Real repo Eggbot validation failed: {repo_egg_msgs}"
+            )
+
+            # (f) taste-skill/SKILL.md frontmatter preserves hooks:, Stop:, and gate.mjs
+            ts_skill_md = plugins_parent / "agikit-loopdesign" / "skills" / "taste-skill" / "SKILL.md"
+            ts_raw = ts_skill_md.read_text(encoding="utf-8")
+            ts_parts = ts_raw.split("---", 2)
+            assert len(ts_parts) >= 3, "taste-skill/SKILL.md missing YAML frontmatter"
+            ts_fm_raw = ts_parts[1]
+            assert "hooks:" in ts_fm_raw and "Stop:" in ts_fm_raw and "gate.mjs" in ts_fm_raw, (
+                f"taste-skill frontmatter missing Claude Stop hook: {ts_fm_raw}"
+            )
+
+        # Test #38: --verify-only Zero-Mutation, Non-Antigravity Rejection, Pre-Wipe Backup, & 0o700 Hardening
+        if install_py.is_file():
+            empty_ag = tmp / "empty_verify_ag"
+            empty_ag.mkdir(parents=True, exist_ok=True)
+            p_vo_ag = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(install_py),
+                    "--target",
+                    "antigravity",
+                    "--verify-only",
+                    "--home",
+                    str(empty_ag),
+                    "--no-sync-profiles",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert p_vo_ag.returncode != 0 and os.listdir(empty_ag) == [], (
+                f"Expected non-zero & zero writes for antigravity --verify-only on empty home: rc={p_vo_ag.returncode}, files={os.listdir(empty_ag)}"
+            )
+
+            empty_cl = tmp / "empty_verify_cl"
+            empty_cl.mkdir(parents=True, exist_ok=True)
+            p_vo_cl = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(install_py),
+                    "--target",
+                    "claude",
+                    "--verify-only",
+                    "--home",
+                    str(empty_cl),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert p_vo_cl.returncode != 0 and os.listdir(empty_cl) == [], (
+                f"Expected non-zero & zero writes for claude --verify-only: rc={p_vo_cl.returncode}, files={os.listdir(empty_cl)}"
+            )
+
+            bk_dir38 = tmp / "backups38"
+            corrupt_plug = tmp / "plug_corrupt"
+            corrupt_plug.mkdir(parents=True, exist_ok=True)
+            corrupt_cfg = corrupt_plug / "mcp_config.json"
+            corrupt_cfg.write_text("{invalid json", encoding="utf-8")
+            bk_path = inst_mod._backup_unreadable_json(corrupt_cfg, bk_dir38)
+            assert bk_path is not None and bk_path.is_file(), f"Expected backup file for corrupt JSON, got {bk_path}"
+            assert bk_path.name.startswith("plug_corrupt.mcp_config.corrupt.") and bk_path.name.endswith(".json")
+            assert bk_path.read_text(encoding="utf-8") == "{invalid json"
+
+            valid_cfg = corrupt_plug / "valid_mcp_config.json"
+            valid_cfg.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+            assert inst_mod._backup_unreadable_json(valid_cfg, bk_dir38) is None
+
+            if os.name != "nt":
+                priv_dir38 = tmp / "priv38"
+                inst_mod._harden_private_dir(priv_dir38)
+                mode38 = stat.S_IMODE(priv_dir38.stat().st_mode)
+                assert mode38 == 0o700, f"Expected 0o700 on hardened private dir, got {oct(mode38)}"
 
     print("SELF_TEST_OK")
     return 0

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Git-only MCP stdio shim for codebase-memory-mcp (lumitome-codemem).
+"""Default-ON MCP stdio shim for codebase-memory-mcp (lumitome-codemem).
 
-- Inside a git repo (or LUMI_CODEMEM=1): spawns codebase-memory-mcp directly with stdio forwarded.
-- Outside a git repo (or LUMI_CODEMEM=0 / missing binary): answers minimal MCP JSON-RPC with empty tools
-  so non-git folders incur zero heavy binary startup.
+- Default-ON whenever codebase-memory-mcp binary is installed (regardless of cwd).
+- Opt out anytime with LUMI_CODEMEM=0 (or off/false/no) -> minimal no-op MCP JSON-RPC (tools: []).
+- On POSIX: caps codemem.err at 1 MiB, redirects stderr to codemem.err, and replaces this
+  Python process in-place via os.execv() (zero resident wrapper memory, no orphan process risk).
+- On Windows: supervises child process via subprocess.Popen + taskkill /F /T cleanup.
 """
 
 import json
@@ -15,18 +17,18 @@ import sys
 from pathlib import Path
 
 
-def find_git_root(start_dir: str) -> str | None:
-    cur = os.path.realpath(start_dir)
-    while True:
-        if os.path.exists(os.path.join(cur, ".git")):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            return None
-        cur = parent
+LOG_MAX_BYTES = 1048576
+_DISABLE_VALUES = frozenset({"0", "off", "false", "no"})
 
 
-def run_noop_mcp() -> int:
+def _is_enabled(env_flag: str, bin_path: str) -> bool:
+    flag = (env_flag or "").strip().lower()
+    if flag in _DISABLE_VALUES:
+        return False
+    return bool(bin_path) and os.path.isfile(bin_path)
+
+
+def run_noop_mcp(reason: str = "lumitome-codemem dinonaktifkan atau binary tidak ditemukan.") -> int:
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -45,7 +47,7 @@ def run_noop_mcp() -> int:
                 "protocolVersion": params.get("protocolVersion") or "2025-06-18",
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "lumitome-codemem-off", "version": "0.0.0"},
-                "instructions": "lumitome-codemem hanya aktif di dalam repository git.",
+                "instructions": reason,
             }
             resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
         elif method == "ping":
@@ -133,24 +135,47 @@ def main() -> int:
     arg_path = sys.argv[1] if len(sys.argv) >= 2 else ""
     bin_path = _resolve_codemem_bin(arg_path)
     env_flag = os.environ.get("LUMI_CODEMEM", "")
-    in_git = find_git_root(os.getcwd()) is not None
-    enabled = (
-        env_flag != "0"
-        and bool(bin_path)
-        and os.path.isfile(bin_path)
-        and (env_flag == "1" or in_git)
-    )
+    enabled = _is_enabled(env_flag, bin_path)
 
     if not enabled:
-        return run_noop_mcp()
+        if env_flag.strip().lower() in _DISABLE_VALUES:
+            reason = f"lumitome-codemem dinonaktifkan via LUMI_CODEMEM={env_flag.strip()}."
+        else:
+            reason = (
+                "lumitome-codemem binary tidak ditemukan. "
+                "Jalankan installer Agikit-Wonder untuk memasang codebase-memory-mcp."
+            )
+        return run_noop_mcp(reason)
 
     log_dir = Path(os.environ.get("PLUGIN_DATA") or Path(bin_path).resolve().parent.parent) / "logs"
-    err_fh = subprocess.DEVNULL
+    err_fh = None
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        err_fh = open(log_dir / "codemem.err", "a", encoding="utf-8")
-    except Exception:
-        err_fh = subprocess.DEVNULL
+        if os.name != "nt":
+            try:
+                if not log_dir.is_symlink():
+                    os.chmod(log_dir, 0o700)
+            except OSError as exc:
+                sys.stderr.write(f"[codemem_shim] log_dir chmod warning: {exc}\n")
+            try:
+                if log_dir.parent.name == "lumitome" and not log_dir.parent.is_symlink():
+                    os.chmod(log_dir.parent, 0o700)
+            except OSError as exc:
+                sys.stderr.write(f"[codemem_shim] plugin_data chmod warning: {exc}\n")
+        err_log = log_dir / "codemem.err"
+        open_mode = "wb" if (err_log.exists() and err_log.stat().st_size > LOG_MAX_BYTES) else "ab"
+        err_fh = open(err_log, open_mode)
+    except OSError as exc:
+        sys.stderr.write(f"[codemem_shim] log open warning: {exc}\n")
+        err_fh = None
+
+    if os.name != "nt":
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if err_fh is not None:
+            os.dup2(err_fh.fileno(), 2)
+            err_fh.close()
+        os.execv(bin_path, [bin_path])
 
     proc = None
     try:
@@ -158,8 +183,7 @@ def main() -> int:
             [bin_path],
             stdin=sys.stdin,
             stdout=sys.stdout,
-            stderr=err_fh,
-            start_new_session=(os.name != "nt"),
+            stderr=err_fh if err_fh is not None else subprocess.DEVNULL,
         )
 
         def _forward_sig(_signum, _frame):
@@ -176,7 +200,7 @@ def main() -> int:
     finally:
         if proc is not None:
             _terminate_process_tree(proc)
-        if err_fh is not subprocess.DEVNULL:
+        if err_fh is not None:
             try:
                 err_fh.close()
             except OSError as exc:

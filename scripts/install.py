@@ -23,6 +23,11 @@ from typing import Iterable, Optional
 RULES_WARN_BYTES = 16384
 RULES_FAIL_BYTES = 24000
 AGENTS_MD_MAX_BYTES = 3584
+SKILL_FILE_MAX_BYTES = 24000
+SKILL_NAME_MAX_CHARS = 64
+SKILL_DESC_MAX_CHARS = 1024
+SKILL_META_WARN_TOKENS = 6000
+DOWNLOAD_TIMEOUT_SEC = 30
 
 CODEMEM_VERSION = "v0.13.0"
 CODEMEM_ASSETS = {
@@ -99,6 +104,7 @@ FASTSH_ASSETS = {
 }
 
 _PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
+_REF_LINK_RE = re.compile(r"(?:\(\s*|`)(references/[A-Za-z0-9._/-]+\.md)(?:\s*\)|`)")
 
 
 def verify_rules_budget(
@@ -203,17 +209,37 @@ def _parse_frontmatter(raw_text: str) -> dict[str, str] | None:
             fields[key] = " ".join(part for part in block_lines if part).strip()
             idx = j
         else:
-            if len(val_raw) >= 2 and (
-                (val_raw[0] == '"' and val_raw[-1] == '"') or (val_raw[0] == "'" and val_raw[-1] == "'")
+            parts: list[str] = [val_raw]
+            j = idx + 1
+            while j < len(fm_lines):
+                nxt = fm_lines[j]
+                if not nxt.strip():
+                    k = j + 1
+                    while k < len(fm_lines) and not fm_lines[k].strip():
+                        k += 1
+                    if k < len(fm_lines) and fm_lines[k][0] in (" ", "\t"):
+                        j += 1
+                        continue
+                    break
+                if nxt[0] in (" ", "\t"):
+                    parts.append(nxt.strip())
+                    j += 1
+                else:
+                    break
+            joined = " ".join(parts).strip()
+            if len(joined) >= 2 and (
+                (joined[0] == '"' and joined[-1] == '"') or (joined[0] == "'" and joined[-1] == "'")
             ):
-                val_raw = val_raw[1:-1]
-            fields[key] = val_raw.strip()
-            idx += 1
+                joined = joined[1:-1].strip()
+            fields[key] = joined
+            idx = j
     return fields
 
 
 def validate_plugins_eggbot(
-    plugins_dir: Path, plugin_names: Optional[Iterable[str]] = None
+    plugins_dir: Path,
+    plugin_names: Optional[Iterable[str]] = None,
+    allow_placeholders: bool = False,
 ) -> tuple[bool, list[str]]:
     plugins_dir = Path(plugins_dir)
     ok = True
@@ -221,6 +247,7 @@ def validate_plugins_eggbot(
     skills_seen: dict[str, str] = {}
     plugin_count = 0
     skill_count = 0
+    total_meta_bytes = 0
 
     if not plugins_dir.is_dir():
         return False, [f"FAIL: plugins directory not found: {plugins_dir}"]
@@ -278,10 +305,11 @@ def validate_plugins_eggbot(
                 try:
                     raw_cfg = cfg_path.read_text(encoding="utf-8-sig")
                     json.loads(raw_cfg)
-                    m_ph = _PLACEHOLDER_RE.search(raw_cfg)
-                    if m_ph:
-                        ok = False
-                        messages.append(f"FAIL: Unresolved placeholder {m_ph.group(0)} in {rel_cfg}")
+                    if not allow_placeholders:
+                        m_ph = _PLACEHOLDER_RE.search(raw_cfg)
+                        if m_ph:
+                            ok = False
+                            messages.append(f"FAIL: Unresolved placeholder {m_ph.group(0)} in {rel_cfg}")
                 except Exception as exc:
                     ok = False
                     messages.append(f"FAIL: Invalid JSON in {rel_cfg}: {exc}")
@@ -308,11 +336,47 @@ def validate_plugins_eggbot(
                     )
                 else:
                     skills_seen[skill_name] = p.name
-                fm = _parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
-                if not fm or not fm.get("name", "").strip() or not fm.get("description", "").strip():
+
+                raw_bytes = skill_md.read_bytes()
+                skill_size = len(raw_bytes)
+                if skill_size > SKILL_FILE_MAX_BYTES:
+                    ok = False
+                    messages.append(
+                        f"FAIL: {rel_s} ({skill_size} bytes) exceeds {SKILL_FILE_MAX_BYTES} bytes limit"
+                    )
+
+                raw_text = raw_bytes.decode("utf-8-sig", errors="replace")
+                fm = _parse_frontmatter(raw_text)
+                fm_name = fm.get("name", "").strip() if fm else ""
+                fm_desc = fm.get("description", "").strip() if fm else ""
+                if not fm or not fm_name or not fm_desc:
                     ok = False
                     messages.append(f"FAIL: Missing/invalid frontmatter (name/description) in {rel_s}")
+                else:
+                    if len(fm_name) > SKILL_NAME_MAX_CHARS:
+                        ok = False
+                        messages.append(
+                            f"FAIL: Skill name in {rel_s} ({len(fm_name)} chars) exceeds {SKILL_NAME_MAX_CHARS} chars"
+                        )
+                    if len(fm_desc) > SKILL_DESC_MAX_CHARS:
+                        ok = False
+                        messages.append(
+                            f"FAIL: Skill description in {rel_s} ({len(fm_desc)} chars) exceeds {SKILL_DESC_MAX_CHARS} chars"
+                        )
+                    total_meta_bytes += len(fm_name.encode("utf-8")) + len(fm_desc.encode("utf-8"))
 
+                for ref_rel in sorted(set(_REF_LINK_RE.findall(raw_text))):
+                    ref_target = skill_md.parent / ref_rel
+                    if not ref_target.is_file():
+                        ok = False
+                        messages.append(f"FAIL: Dangling reference '{ref_rel}' in {rel_s}")
+
+    est_tokens = total_meta_bytes // 4
+    messages.append(f"Skill metadata budget: {total_meta_bytes} B (~{est_tokens} tok / 20000 tok cap)")
+    if est_tokens > SKILL_META_WARN_TOKENS:
+        messages.append(
+            f"WARNING: Skill metadata estimate (~{est_tokens} tok) exceeds {SKILL_META_WARN_TOKENS} tok warning threshold"
+        )
     status = "PASS" if ok else "FAIL"
     messages.append(f"Dr. Eggbot validator: {status} ({plugin_count} plugins, {skill_count} skills)")
     return ok, messages
@@ -485,18 +549,63 @@ def _load_versions(bin_dir: Path) -> dict[str, str]:
         return {}
 
 
-def _save_versions(bin_dir: Path, data: dict[str, str]) -> None:
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    vf = bin_dir / ".versions.json"
-    tmp_vf = bin_dir / f".versions.json.{os.getpid()}.tmp"
+def _harden_private_dir(path: Path) -> None:
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt" and not path.is_symlink():
+        try:
+            os.chmod(path, 0o700)
+        except OSError as exc:
+            print(f"Warning: chmod 0700 failed on {path}: {exc}")
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        tmp_vf.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_vf, vf)
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, path)
     finally:
         try:
-            tmp_vf.unlink(missing_ok=True)
+            tmp_path.unlink(missing_ok=True)
         except OSError as exc:
-            print(f"Warning: could not remove {tmp_vf.name}: {exc}")
+            print(f"Warning: could not remove {tmp_path.name}: {exc}")
+
+
+def _backup_unreadable_json(cfg_path: Path, backup_dir: Path) -> Optional[Path]:
+    cfg_path = Path(cfg_path)
+    if not cfg_path.is_file():
+        return None
+    try:
+        raw_bytes = cfg_path.read_bytes()
+    except OSError as exc:
+        print(f"Warning: could not read {cfg_path} for backup check: {exc}")
+        return None
+    try:
+        json.loads(raw_bytes.decode("utf-8-sig"))
+        return None
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        _harden_private_dir(backup_dir)
+        plugin_label = cfg_path.parent.name or "plugin"
+        ts = int(time.time())
+        backup_path = backup_dir / f"{plugin_label}.mcp_config.corrupt.{ts}.json"
+        idx = 1
+        while backup_path.exists():
+            backup_path = backup_dir / f"{plugin_label}.mcp_config.corrupt.{ts}.{idx}.json"
+            idx += 1
+        backup_path.write_bytes(raw_bytes)
+        if os.name != "nt" and not backup_path.is_symlink():
+            try:
+                os.chmod(backup_path, 0o600)
+            except OSError as chmod_exc:
+                print(f"Warning: chmod 0600 failed on {backup_path}: {chmod_exc}")
+        print(f"Warning: Backed up unreadable {cfg_path.name} ({exc}) -> {backup_path}")
+        return backup_path
+
+
+def _save_versions(bin_dir: Path, data: dict[str, str]) -> None:
+    _atomic_write_text(bin_dir / ".versions.json", json.dumps(data, indent=2) + "\n")
 
 
 def discover_antigravity_homes(home: Path, sync_profiles: bool = True) -> list[Path]:
@@ -542,7 +651,13 @@ def download_file(url, dest_path, expected_sha256=None):
     print(f"Downloading {url} -> {dest_path} ...")
     dl_tmp = dest_path.with_name(f".{dest_path.name}.{os.getpid()}.dl.tmp")
     try:
-        urllib.request.urlretrieve(url, dl_tmp)
+        req = urllib.request.Request(url, headers={"User-Agent": "Agikit-Wonder-Installer/2.8"})
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT_SEC) as resp, open(dl_tmp, "wb") as out_f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out_f.write(chunk)
         dl_tmp.chmod(0o755)
         if expected_sha256:
             h = hashlib.sha256()
@@ -589,7 +704,9 @@ def install_antigravity(
     canonical_bridge_name = "bmcp_bridge.pyd" if os_name == "windows" else "bmcp_bridge.so"
 
     # 1. Install/upgrade binaries ONCE into primary_home
-    primary_cb_dir = primary_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin"
+    primary_lumitome_data = primary_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome"
+    _harden_private_dir(primary_lumitome_data)
+    primary_cb_dir = primary_lumitome_data / "bin"
     primary_cb_dir.mkdir(parents=True, exist_ok=True)
     primary_cb_bin = primary_cb_dir / cb_bin_name
 
@@ -680,7 +797,9 @@ def install_antigravity(
 
     # 2. Hardlink/atomic-copy binaries into sibling profiles
     for sib_home in homes[1:]:
-        sib_cb_dir = sib_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "bin"
+        sib_lumitome_data = sib_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome"
+        _harden_private_dir(sib_lumitome_data)
+        sib_cb_dir = sib_lumitome_data / "bin"
         sib_cb_dir.mkdir(parents=True, exist_ok=True)
         for fname in (cb_bin_name, "fastsh.exe"):
             src_f = primary_cb_dir / fname
@@ -754,6 +873,7 @@ def install_antigravity(
         fastsh_bin_str = fastsh_bin_path.as_posix()
         home_posix = config_owner_home.as_posix()
 
+        backup_dir = config_owner_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome" / "backups"
         prof_installed: list[str] = []
         print(f"Installing plugins to Antigravity config dir: {canonical_plugins_dir}")
         if plugins_src.exists():
@@ -765,6 +885,7 @@ def install_antigravity(
                 prof_installed.append(p.name)
                 dest_plugin = canonical_plugins_dir / p.name
                 if dest_plugin.exists():
+                    _backup_unreadable_json(dest_plugin / "mcp_config.json", backup_dir)
                     try:
                         shutil.rmtree(dest_plugin)
                     except Exception:
@@ -826,7 +947,7 @@ def install_antigravity(
                                         arg_str = arg_str.replace("{{FASTSH_BIN}}", fastsh_bin_str)
                                         new_args.append(arg_str)
                                     srv_cfg["args"] = new_args
-                        mcp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                        _atomic_write_text(mcp_cfg, json.dumps(data, indent=2) + "\n")
                     except Exception as e:
                         print(f"Warning: Failed to process mcp_config.json for {p.name}: {e}")
 
@@ -868,7 +989,7 @@ def install_antigravity(
                                     walk_and_fix_hooks(item)
 
                         walk_and_fix_hooks(h_data)
-                        hooks_json.write_text(json.dumps(h_data, indent=2) + "\n", encoding="utf-8")
+                        _atomic_write_text(hooks_json, json.dumps(h_data, indent=2) + "\n")
                     except Exception as e:
                         print(f"Warning: Failed to process hooks.json for {p.name}: {e}")
 
@@ -876,51 +997,114 @@ def install_antigravity(
             installed_plugin_names = prof_installed
 
     if verify:
-        verify_ok = True
-        lumitome_ctl = primary_home / ".gemini" / "config" / "plugins" / "lumitome" / "scripts" / "lumi_ctl.py"
-        if lumitome_ctl.exists():
+        if not verify_antigravity(
+            homes,
+            installed_plugin_names or selected_plugins,
+            repo_root,
+            run_self_test=True,
+        ):
+            sys.exit(1)
+
+
+def verify_antigravity(
+    homes: list[Path],
+    selected_plugins: Optional[list[str]],
+    repo_root: Path,
+    run_self_test: bool = False,
+) -> bool:
+    repo_root = Path(repo_root)
+    plugins_src = repo_root / "plugins"
+    if not selected_plugins or selected_plugins == ["all"]:
+        if plugins_src.is_dir():
+            plugin_names = sorted(
+                p.name
+                for p in plugins_src.iterdir()
+                if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__"
+            )
+        else:
+            plugin_names = []
+    else:
+        plugin_names = sorted(set(selected_plugins))
+
+    if not homes:
+        print("FAIL: No Antigravity home directories discovered.")
+        return False
+
+    verify_ok = True
+    if run_self_test:
+        lumitome_ctl = homes[0] / ".gemini" / "config" / "plugins" / "lumitome" / "scripts" / "lumi_ctl.py"
+        if lumitome_ctl.is_file():
             print("Running lumitome self-test...")
             st_res = subprocess.run([sys.executable, "-B", str(lumitome_ctl), "--self-test"], check=False)
             if st_res.returncode != 0:
                 print(f"FAIL: lumi_ctl.py --self-test exited with {st_res.returncode}")
                 verify_ok = False
+        elif not plugin_names or "lumitome" in plugin_names:
+            print(f"FAIL: lumitome control script not found: {lumitome_ctl}")
+            verify_ok = False
 
-        agy_bin = shutil.which("agy")
-        for prof_home in homes:
-            target_plugins_dir = prof_home / ".gemini" / "config" / "plugins"
-            print(f"Checking Antigravity rules budget & Eggbot validator for {prof_home}...")
-            budget_ok, _, budget_msgs = verify_rules_budget(
-                target_plugins_dir, plugin_names=installed_plugin_names
-            )
-            for msg in budget_msgs:
-                print(msg)
-            if not budget_ok:
-                verify_ok = False
+    agy_bin = shutil.which("agy")
+    seen_plugin_dirs: set[str] = set()
+    for prof_home in homes:
+        target_plugins_dir = prof_home / ".gemini" / "config" / "plugins"
+        real_plugins_dir = os.path.realpath(str(target_plugins_dir))
+        if real_plugins_dir in seen_plugin_dirs:
+            continue
+        seen_plugin_dirs.add(real_plugins_dir)
 
-            eggbot_ok, eggbot_msgs = validate_plugins_eggbot(
-                target_plugins_dir, plugin_names=installed_plugin_names
-            )
-            for msg in eggbot_msgs:
-                print(msg)
-            if not eggbot_ok:
-                verify_ok = False
+        print(f"Checking Antigravity rules budget & Eggbot validator for {prof_home}...")
+        if not target_plugins_dir.is_dir():
+            print(f"FAIL: plugins directory not found: {target_plugins_dir}")
+            verify_ok = False
+            continue
 
-            if agy_bin:
-                print(f"Validating installed plugins via agy plugin validate ({prof_home})...")
-                for pname in installed_plugin_names:
-                    dest_plugin = target_plugins_dir / pname
-                    if dest_plugin.is_dir():
-                        res = subprocess.run(
-                            [agy_bin, "plugin", "validate", str(dest_plugin)],
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                        if res.returncode != 0:
-                            print(f"Warning: agy plugin validate failed for {pname}: {res.stdout} {res.stderr}")
+        budget_ok, _, budget_msgs = verify_rules_budget(
+            target_plugins_dir, plugin_names=plugin_names
+        )
+        for msg in budget_msgs:
+            print(msg)
+        if not budget_ok:
+            verify_ok = False
 
-        if not verify_ok:
-            sys.exit(1)
+        eggbot_ok, eggbot_msgs = validate_plugins_eggbot(
+            target_plugins_dir, plugin_names=plugin_names
+        )
+        for msg in eggbot_msgs:
+            print(msg)
+        if not eggbot_ok:
+            verify_ok = False
+
+        if agy_bin:
+            print(f"Validating installed plugins via agy plugin validate ({prof_home})...")
+            for pname in plugin_names:
+                dest_plugin = target_plugins_dir / pname
+                if dest_plugin.is_dir():
+                    res = subprocess.run(
+                        [agy_bin, "plugin", "validate", str(dest_plugin)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        print(f"Warning: agy plugin validate failed for {pname}: {res.stdout} {res.stderr}")
+
+    os_name, _ = get_platform_info()
+    exe_ext = ".exe" if os_name == "windows" else ""
+    cb_bin_name = f"codebase-memory-mcp{exe_ext}"
+    seen_pdata_dirs: set[str] = set()
+    for prof_home in homes:
+        pdata_dir = prof_home / ".gemini" / "antigravity" / "plugin_data" / "lumitome"
+        real_pdata = os.path.realpath(str(pdata_dir))
+        if real_pdata in seen_pdata_dirs:
+            continue
+        seen_pdata_dirs.add(real_pdata)
+        cb_bin = pdata_dir / "bin" / cb_bin_name
+        if cb_bin.is_file():
+            print(f"Binary OK ({prof_home.name}): {cb_bin}")
+        else:
+            print(f"Warning: {cb_bin_name} not found in {pdata_dir / 'bin'}")
+
+    return verify_ok
 
 def export_skills_to_harness(repo_root, target_dir, selected_plugins):
     target_dir = Path(target_dir)
@@ -960,22 +1144,38 @@ def main():
     parser.add_argument("--dest", help="Override destination path for generic target")
     parser.add_argument("--skip-downloads", action="store_true", help="Skip binary downloads")
     parser.add_argument("--verify", action="store_true", help="Verify installation")
+    parser.add_argument("--verify-only", action="store_true", help="Read-only verification of installed Antigravity plugins")
     parser.add_argument("--no-sync-profiles", action="store_true", help="Restrict Antigravity install to single profile")
     args = parser.parse_args()
+
+    if args.verify_only and args.target != "antigravity":
+        print("FAIL: --verify-only is only supported for --target antigravity", file=sys.stderr)
+        sys.exit(1)
 
     repo_root = Path(__file__).parent.parent.absolute()
     home = Path(args.home)
     selected_plugins = [p.strip() for p in args.plugins.split(",")] if args.plugins != "all" else ["all"]
 
     if args.target == "antigravity":
-        install_antigravity(
-            repo_root,
-            home,
-            args.skip_downloads,
-            args.verify,
-            selected_plugins=selected_plugins,
-            sync_profiles=not args.no_sync_profiles,
-        )
+        if args.verify_only:
+            homes = discover_antigravity_homes(home, sync_profiles=not args.no_sync_profiles)
+            ok = verify_antigravity(
+                homes,
+                selected_plugins,
+                repo_root,
+                run_self_test=False,
+            )
+            if not ok:
+                sys.exit(1)
+        else:
+            install_antigravity(
+                repo_root,
+                home,
+                args.skip_downloads,
+                args.verify,
+                selected_plugins=selected_plugins,
+                sync_profiles=not args.no_sync_profiles,
+            )
     else:
         if args.dest:
             dest = Path(args.dest)
